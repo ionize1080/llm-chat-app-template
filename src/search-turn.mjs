@@ -33,7 +33,18 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
     const readBuiltinLookup = allowed ? lookupStreamReader("compatible") : null;
     let pending = "", request = "", collecting = false, ended = false;
     let resuming = !!draft;
-    const write = async text => {
+    // Some models repeat their one-line preamble verbatim after getting tool
+    // results. Hold only a matching prefix, including across split SSE frames.
+    let echo = /^[^\n`~]{2,240}[。！？.!?][”’"']?$/.test(draft.trim()) ? draft.trim() : "";
+    let leading = "";
+    const write = async (text, flush = false) => {
+      if (echo) {
+        leading += text;
+        const candidate = leading.trimStart();
+        if (!flush && leading.length < 512 && candidate.length < echo.length && echo.startsWith(candidate)) return;
+        text = candidate.startsWith(echo) ? candidate.slice(echo.length) : leading;
+        echo = leading = "";
+      }
       if (!text) return;
       if (resuming) { text = joinDraft(draft,text); resuming = false; }
       draft += text; await emit({response:text});
@@ -49,13 +60,13 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
       pending += extractText(data);
       const nativeLookup = allowed && (data.lookup || readBuiltinLookup(data));
       if (typeof nativeLookup === "string" && nativeLookup && !collecting) {
-        await write(pending); pending = "";
+        await write(pending,true); pending = "";
         collecting = true; request = nativeLookup.trim(); break;
       }
       if (!collecting) {
         const start = pending.indexOf(marker);
         if (start >= 0) {
-          await write(pending.slice(0,start)); pending = pending.slice(start + marker.length); collecting = true;
+          await write(pending.slice(0,start),true); pending = pending.slice(start + marker.length); collecting = true;
         } else {
           // Hold only a possible split prefix. Ordinary tokens stream immediately.
           let keep = Math.min(pending.length,marker.length-1);
@@ -72,7 +83,7 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
       if (!collecting && finish === "length") await emit({choices:[{finish_reason:finish}]});
     }
     if (!collecting) {
-      await write(pending);
+      await write(pending,true);
       if (!ended) throw Object.assign(new Error("模型连接提前结束，回答可能不完整。"),{status:502});
       return;
     }

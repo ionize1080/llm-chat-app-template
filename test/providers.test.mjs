@@ -325,6 +325,21 @@ test("continuing after a lookup respects word boundaries and leaves open source 
   }
 });
 
+test("a model repeating its pre-search preamble in pieces leaves one copy, and a partially similar sentence survives",async()=>{
+  for(const [continuation,expected] of [
+    [["我来","确认馆","址。","\n\n查到了。"],"我来确认馆址。\n\n查到了。"],
+    [["我来","说明依据。"],"我来确认馆址。\n\n我来说明依据。"]
+  ]) {
+    let pass=0, output="";
+    await streamSearchTurn({signal:new AbortController().signal,canLookup:()=>true,lookup:async()=>true,
+      runModel:async()=>{
+        const frames=++pass===1 ? [{response:"我来确认馆址。",lookup:"museum hours"}] : continuation.map(response=>({response}));
+        return chunks(frames.map(x=>"data: "+JSON.stringify(x)+"\n\n").join("")+"data: [DONE]\n\n");
+      },emit:packet=>{output+=packet.response || "";}});
+    assert.equal(output,expected);
+  }
+});
+
 test("a gateway can return a tool in JSON or explicitly reject tools and fall back without replaying failures",async t=>{
   const replies=[
     response({content:[{type:"tool_use",name:"web_lookup",input:{query:"hours"}}]}),
