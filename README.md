@@ -11,6 +11,7 @@ A Chinese-first private AI workspace at https://llm.veaix.com, built with Cloudf
 - Native provider streaming for OpenAI Responses, Anthropic Messages, Gemini and OpenAI-compatible APIs, with cancellation, bounded responses and sanitized errors. All BYOK requests require a server-validated login, even for models with zero advertised token prices. Only fixed official provider URLs are accepted.
 - Signed-in web search uses a lightweight planner to decide whether external evidence is needed. It can resolve follow-ups from recent conversation context. Only the resulting query goes to the search provider. An initial five-result batch can expand to four batches when evidence is missing. Each source keeps its citation number. Repeated evidence and successful batches use short account- and region-policy-scoped caches.
 - An accessible custom model picker with keyboard navigation, grouped access levels, vision labels and payment labels. Original vector logo, matching favicon, and shared action geometry for links and buttons.
+- Signed-in model choices sync across browsers. Selecting a model or sending a chat promotes it to the top of the five recent models. Fresh chats use the account preference. Reading history or generating an image leaves it intact. Existing accounts start with their most recent saved text chat. Unavailable models fall back to an available free site model with a notice.
 - FLUX.1 Schnell image generation; Gemma 4 / Qwen 3.8 image understanding.
 - Image, text, Markdown, CSV, code and PDF attachments. Files are limited to 10 MB; extracted text is limited to 24,000 characters / 40 PDF pages. Scanned PDFs require page images. Images are resized in the browser.
 - One permitted account: `ionize@163.com`. Passwords are salted PBKDF2 hashes stored as Worker secrets. Sessions use random tokens, hashed in D1, with Secure/HttpOnly/SameSite cookies and a 7-day expiry. Login attempts are limited.
@@ -69,6 +70,8 @@ Guest uploads and generated images remain in the current page only. Logged-in te
 ## Verification
 
 `npm test` covers permissions, challenge validation, moderation, web search, caching, history conflicts, provider adapters and file generation. For optional production smoke checks, supply a fresh single-use login challenge via `VEAIX_LOGIN_CHALLENGE` and the existing ignored credentials file. These tests perform real inference and can incur charges.
+
+Install the test browser with `npx playwright-core install chromium`, then run `npm run test:browser` for the model picker, account persistence and login flow. The suite runs Chromium against an isolated local Worker and D1 with fixture services.
 
 Design refinement follows [Impeccable](https://github.com/pbakaus/impeccable): a restrained Operate/Read interface, consistent SVG icons, local assets, visible focus and responsive layouts.
 

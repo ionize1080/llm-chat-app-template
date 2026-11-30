@@ -1,4 +1,5 @@
 // Workers AI retired these built-in routes on November 20, 2026.
+export const RECENT_MODEL_LIMIT = 5;
 export const retiredModels = new Map([
   ["@cf/qwen/qwen3-30b-a3b-fp8", "@cf/qwen/qwen3.8-27b"],
   ["@cf/zai-org/glm-5.3-flash", "@cf/google/gemma-4-26b-a4b-it"],

@@ -17,7 +17,7 @@ import { fileInstructions } from "./file-format.mjs";
 import { runProvider } from "./providers.mjs";
 import { historyRecord, saveRecord } from "./history.mjs";
 import { verifyChallenge, guestPass, guestExpiry } from "./turnstile.mjs";
-const EMAIL = "ionize@163.com";
+import { EMAIL, readRecentModels, rememberModel } from "./account-models.mjs";
 const json = (data, status = 200, headers = {}) =>
   Response.json(data, {
     status,
@@ -50,6 +50,13 @@ async function session(request, env) {
 async function rate(binding, key) {
   if (!(await binding.limit({ key })).success)
     throw Object.assign(new Error("请求太频繁，请稍后再试。"), { status: 429 });
+}
+async function modelPreferences(db) {
+  try { return { recent: await readRecentModels(db, EMAIL), asOf: Date.now() }; }
+  catch {
+    console.error({event:"model_preferences_read_failed"});
+    return null;
+  }
 }
 async function login(request, env, ip) {
   await rate(env.LOGIN_RATE, ip);
@@ -112,7 +119,7 @@ async function login(request, env, ip) {
       Date.now() + 7 * 86400000,
     ),
   ]);
-  return json({ email: EMAIL }, 200, { "Set-Cookie": cookie(token, 604800) });
+  return json({ email: EMAIL, modelPreferences: await modelPreferences(env.DB) }, 200, { "Set-Cookie": cookie(token, 604800) });
 }
 function validMessages(messages) {
   if (!Array.isArray(messages) || !messages.length || messages.length > 40)
@@ -439,11 +446,18 @@ export default {
       if (path === "/api/me" && request.method === "GET")
         return json({
           email: user ? EMAIL : null,
+          modelPreferences: user ? await modelPreferences(env.DB) : null,
           restricted: isCN(request),
           turnstileSitekey:env.TURNSTILE_SITEKEY || null,
           guestExpires:user ? 0 : await guestExpiry(request,env),
           models: builtinModels(),
         });
+      if (path === "/api/preferences/model" && request.method === "PUT") {
+        if (!user) return json({error:"请先登录。"},401);
+        const body = await readJSON(request, 2048);
+        await rememberModel(env.DB, EMAIL, body?.model, body?.usedAt);
+        return json({ok:true});
+      }
       if (path === "/api/models" && request.method === "GET") {
         const refresh = url.searchParams.get("refresh") === "1";
         if (refresh) await rate(env.RATE, "catalog:" + ip);

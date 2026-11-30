@@ -1,6 +1,7 @@
 import { effortLevels } from "./effort.mjs";
 import { initConnections } from "./connection-ui.mjs";
 import { icon } from "./icons.mjs";
+import { MODELS, RECENT_MODEL_LIMIT, retiredModels } from "./shared.mjs";
 
 const $ = (s) => document.querySelector(s);
 const names = {custom:"自定义网关",cloudflare:"Cloudflare",openrouter:"OpenRouter",openai:"OpenAI",anthropic:"Anthropic",google:"Google AI",deepseek:"DeepSeek",xai:"xAI",mistral:"Mistral",groq:"Groq",qwen:"Qwen · 国际站"};
@@ -22,16 +23,19 @@ const vendor = (m) => {
 const symbol = (p) => `<span class="provider-symbol" data-provider="${escape(p)}">${escape(marks[p] || p.slice(0,2).toUpperCase())}</span>`;
 const cost = (v) => Number.isFinite(Number(v)) && v !== null && v !== undefined ? "$" + new Intl.NumberFormat("en-US",{maximumFractionDigits:4}).format(Number(v)) : "—";
 
-export function initModelHub({api, getUser, getModels, setModels, getBusy, toast, openSidebar}) {
+export function initModelHub({api, getUser, getModels, setModels, getBusy, toast, showNotice, onModelChange, openSidebar}) {
   const select = $("#model");
   let providers = [], keys = [], catalog = null, scope = "all", keyProvider = "openrouter", keyBusy = false;
   let loading = false, storageAvailable = false, pendingKeys = null, authVersion = 0;
   let catalogRequest = 0, pendingCatalog;
+  let recent = [], pendingDefault = "", modelNotice = "", clockOffset = 0, lastUse = 0;
+  const writes = new Set();
   // The catalog remains accessible from the sidebar in image mode, where the
   // composer model control is hidden. The overlay owns its viewport position.
   document.body.append($("#model-picker"));
   const needsLogin = m => !!(m.paid || m.requiresLogin);
   const available = m => (!needsLogin(m) || !!getUser()) && m.available !== false;
+  const fallback = models => models.find(m => modelProvider(m) === "cloudflare" && !m.paid && available(m)) || models.find(available);
   const login = () => { close(); $("#login-dialog").showModal(); };
   const feedback = (message = "", state = "info") => {
     $("#key-feedback").textContent = message;
@@ -39,6 +43,51 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     $("#key-feedback").hidden = !message;
   };
   const currentKey = () => keys.find(k => k.provider === keyProvider);
+
+  function notifyModel(message) {
+    modelNotice = message;
+    showNotice(message);
+  }
+  function selectForConversation(id) {
+    pendingDefault = "";
+    if (modelNotice && $("#notice").textContent === modelNotice) showNotice();
+    modelNotice = "";
+    select.value = id;
+    render();
+    onModelChange();
+  }
+  function remember(id) {
+    if (!getUser()) return;
+    recent = [id, ...recent.filter(prior => prior !== id)].slice(0, RECENT_MODEL_LIMIT);
+    const epoch = authVersion;
+    const usedAt = Math.max(lastUse + 0.01, Date.now() + clockOffset);
+    lastUse = usedAt;
+    const write = api("/api/preferences/model", {
+      method: "PUT", body: JSON.stringify({model:id, usedAt}), keepalive: true, signal: AbortSignal.timeout(10000),
+    }).catch(() => {
+      if (epoch === authVersion && usedAt === lastUse) toast("模型已在本页切换，但账户同步失败。重新选择可重试。");
+    });
+    writes.add(write);
+    void write.finally(() => writes.delete(write));
+  }
+  function finishDefault() {
+    const preferred = pendingDefault, target = retiredModels.get(preferred) || preferred;
+    const models = getModels();
+    const match = models.find(m => m.id === target && available(m));
+    const chosen = match || fallback(models);
+    selectForConversation(chosen?.id || "");
+    if (chosen && (!match || target !== preferred))
+      notifyModel(`上次使用的模型${match ? "已停用" : "当前不可用"}，已切换到 ${chosen.name}。`);
+  }
+  function restoreDefault() {
+    if (!getUser()) return;
+    pendingDefault = recent[0] || MODELS[0].id;
+    // Built-ins are already present in the session response. Only an external
+    // preference needs the authenticated provider catalog before the first send.
+    if (!pendingDefault.startsWith("@cf/") && !catalog && !getModels().some(m => m.id === pendingDefault)) {
+      render(); onModelChange(); void refresh();
+    } else finishDefault();
+  }
 
   function position() {
     if ($("#model-picker").hidden) return;
@@ -77,8 +126,8 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     const models = getModels();
     let selected = models.find(m => m.id === select.value);
     if (!selected || !available(selected)) {
-      selected = models.find(available) || models[0];
-      if (selected) select.value = selected.id;
+      selected = fallback(models);
+      select.value = selected?.id || "";
     }
     const effort = $("#effort");
     const levels = effortLevels(selected);
@@ -88,7 +137,8 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     }
     effort.disabled = !levels.length;
     $("#search-engine").disabled = !getUser() || !$("#web-search").getAttribute("aria-pressed")?.includes("true");
-    $("#model-label").textContent = selected?.name || "选择模型";
+    $("#model-label").textContent = pendingDefault ? "正在恢复模型…" : selected?.name || "选择模型";
+    $("#model-trigger").setAttribute("aria-busy", String(!!pendingDefault));
     $("#model-trigger").title = selected ? `${selected.name} · ${selected.note || names[modelProvider(selected)] || ""}` : "选择模型";
     $("#model-count").textContent = catalog ? String(models.length) : "";
     $("#model-login").hidden = !!getUser();
@@ -112,24 +162,29 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
       (scope !== "ready" || available(m)) && (scope !== "vision" || m.vision) &&
       (filter.value === "all" || "route:"+modelProvider(m) === filter.value || "vendor:"+vendor(m) === filter.value) &&
       (!query || [m.name,m.id,m.note,names[modelProvider(m)],vendor(m)].join(" ").toLowerCase().includes(query)));
-    $("#model-results").textContent = `${filtered.length} 个模型${query ? "符合搜索" : ""} · ${getUser() ? "选择后开始对话" : "付费模型与 BYOK 需登录"}`;
+    $("#model-results").textContent = `${filtered.length} 个模型${query ? "符合搜索" : ""} · ${query && filtered.length ? "回车选择第一项" : getUser() ? "选择后下次登录自动使用" : "付费模型与 BYOK 需登录"}`;
     const root = document.createDocumentFragment();
     if (!filtered.length) {
       const empty = document.createElement("div"); empty.className = "model-empty";
       empty.textContent = "没有找到匹配的模型。试试其他名称或切换筛选。"; root.append(empty);
     }
     let lastGroup;
-    for (const m of filtered) {
-      const provider = modelProvider(m), group = provider === "cloudflare" ? "站点模型" : names[provider] || provider;
+    const recentMatches = recent.map(id => filtered.find(m => m.id === id && available(m))).filter(Boolean);
+    const recentSet = new Set(recentMatches);
+    for (const m of [...recentMatches, ...filtered.filter(m => !recentSet.has(m))]) {
+      const provider = modelProvider(m), isRecent = recentSet.has(m);
+      const group = isRecent ? "最近使用" : provider === "cloudflare" ? "站点模型" : names[provider] || provider;
       if (group !== lastGroup) {
         const h = document.createElement("div"); h.className = "model-group-label";
-        h.innerHTML = `<span>${escape(group)}</span><span>${provider === "cloudflare" ? "无需自备密钥" : "使用你的 API 账户"}</span>`; root.append(h); lastGroup = group;
+        const caption = isRecent ? "" : provider === "cloudflare" ? "无需自备密钥" : "使用你的 API 账户";
+        h.innerHTML = `<span>${escape(group)}</span><span>${caption}</span>`; root.append(h); lastGroup = group;
       }
       const option = document.createElement("button"); option.type = "button"; option.setAttribute("role", "option");
       option.setAttribute("aria-selected", String(m.id === selected?.id));
       const locked = needsLogin(m) && !getUser();
       const status = locked ? "登录使用" : !available(m) ? "连接密钥" : m.id === selected?.id ? "已选择" : provider !== "cloudflare" ? "已连接" : m.paid ? "站点付费" : "免费额度";
       const details = [];
+      if (isRecent && provider !== "cloudflare") details.push(names[provider] || provider);
       if (m.contextLength) details.push(`${new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:1}).format(m.contextLength)} 上下文`);
       if (m.pricing && (m.pricing.input != null || m.pricing.output != null)) details.push(`输入 ${cost(m.pricing.input)} · 输出 ${cost(m.pricing.output)}`);
       else if (provider !== "cloudflare") details.push("价格以服务商账单为准");
@@ -137,7 +192,9 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
       option.onclick = () => {
         if (locked) return login();
         if (!available(m)) return openKeys(provider);
-        select.value = m.id; render(); close(true);
+        remember(m.id);
+        $("#model-search").value = "";
+        close(true); selectForConversation(m.id);
       };
       root.append(option);
     }
@@ -165,17 +222,22 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     loading = true; paintStatus();
     const epoch = authVersion;
     try {
-      const data = await (await api("/api/models" + (force ? "?refresh=1" : ""))).json();
+      const data = await (await api("/api/models" + (force ? "?refresh=1" : ""), {signal:AbortSignal.timeout(35000)})).json();
       if (epoch !== authVersion || request !== catalogRequest) return;
       if (!Array.isArray(data.models) || !data.models.length) throw new Error("模型目录为空，请稍后刷新。");
       const old = select.value;
       setModels(data.models); providers = data.providers || []; catalog = data.catalog;
       select.replaceChildren(...data.models.map(m => new Option(m.name,m.id)));
-      select.value = data.models.some(m => m.id === old) ? old : data.models[0].id;
-      render();
+      select.value = old;
+      if (pendingDefault) finishDefault();
+      else {
+        render(); onModelChange();
+        if (old && old !== select.value) notifyModel(`当前模型已不可用，已切换到 ${fallback(data.models)?.name || "站点模型"}。`);
+      }
     } catch(e) {
       if (epoch !== authVersion || request !== catalogRequest) return;
       catalog = catalog ? {...catalog,status:"stale",error:e.message} : null;
+      if (pendingDefault) finishDefault();
       if (force) toast("模型目录刷新失败：" + e.message);
     } finally {
       if (request === catalogRequest) { loading = false; paintStatus(); }
@@ -264,12 +326,23 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     }catch(e){if(epoch===authVersion)feedback(e.message,"error");}
     finally{keyBusy=false;keyControls();}
   }
-  async function authChanged() {
-    authVersion++; keys=[];storageAvailable=false;clearKeyInput();
+  async function authChanged(preferences, builtins = MODELS, guestSelection = MODELS[0].id) {
+    authVersion++; catalogRequest++; loading=false; catalog=null; providers=[];
+    keys=[];storageAvailable=false;clearKeyInput();
+    recent = getUser() ? preferences?.recent || [] : [];
+    pendingDefault = ""; lastUse = 0;
+    clockOffset = (preferences?.asOf || Date.now()) - Date.now();
+    setModels(builtins);
+    select.replaceChildren(...builtins.map(m => new Option(m.name,m.id)));
+    $("#model-options").replaceChildren();
+    $("#model-search").value = ""; $("#provider-filter").value = "all"; scope = "all";
+    document.querySelectorAll("[data-model-scope]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.modelScope === scope)));
     if(!getUser()) {$("#connections-dialog").close();pendingKeys=null;$("#keys-dialog").close();}
-    // Do not retain a private native-provider catalog after logout.
-    if(!getUser()) setModels(getModels().filter(m=>modelProvider(m)==="cloudflare" || modelProvider(m)==="openrouter").map(m=>modelProvider(m)==="cloudflare"?m:{...m,available:false}));
-    loading=false;await refresh();
+    if (getUser()) {
+      restoreDefault();
+      if (!preferences) notifyModel("暂时无法读取上次使用的模型，可以手动选择。");
+    } else selectForConversation(guestSelection);
+    if (!$("#model-picker").hidden) void refresh();
     if(getUser() && pendingKeys) {const next=pendingKeys;pendingKeys=null;await openKeys(next);}
   }
   initConnections({api, refresh, getUser, toast});
@@ -292,15 +365,27 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
   $("#key-delete-yes").onclick=removeKey;
   $("#keys-dialog").addEventListener("close",clearKeyInput);
   $("#model-picker").addEventListener("keydown",e=>{
+    if (e.isComposing || e.keyCode === 229) return;
     if(e.key==="Escape"){e.preventDefault();close(true);return;}
     if(e.target.tagName==="SELECT")return;
     const options=[...document.querySelectorAll("#model-options [role=option]")],i=options.indexOf(document.activeElement);
-    if((e.key==="Home"||e.key==="End")&&i<0)return;
-    const n=e.key==="ArrowDown"?(i+1)%options.length:e.key==="ArrowUp"?(i-1+options.length)%options.length:e.key==="Home"?0:e.key==="End"?options.length-1:-1;
-    if(n>=0&&options[n]){e.preventDefault();options[n].focus();}
+    if (e.key === "Enter" && e.target === $("#model-search") && e.target.value.trim() && options.length) {
+      e.preventDefault(); options[0].click(); return;
+    }
+    if (!options.length || ((e.key === "Home" || e.key === "End") && i < 0)) return;
+    let next;
+    switch (e.key) {
+      case "ArrowDown": next = (i + 1) % options.length; break;
+      case "ArrowUp": next = i <= 0 ? options.length - 1 : i - 1; break;
+      case "Home": next = 0; break;
+      case "End": next = options.length - 1; break;
+      default: return;
+    }
+    e.preventDefault(); options[next].focus();
   });
   document.addEventListener("pointerdown",e=>{if(!e.target.closest(".model-control,#model-picker,#browse-models"))close();});
   document.addEventListener("focusin",e=>{if(!e.target.closest(".model-control,#model-picker,#browse-models"))close();});
   window.addEventListener("resize",position);
-  return {render,close,refresh,authChanged,openKeys};
+  return {render,close,refresh,authChanged,openKeys,remember,restoreDefault,selectForConversation,
+    get restoring() { return !!pendingDefault; }, flushWrites: () => Promise.all(writes)};
 }

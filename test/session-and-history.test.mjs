@@ -8,6 +8,7 @@ import { verifyChallenge, guestExpiry } from "../src/turnstile.mjs";
 import { MODELS, retiredModels } from "../src/shared.mjs";
 import { historyRecord, saveRecord } from "../src/history.mjs";
 import { filesIn, requestedFormat } from "../src/file-format.mjs";
+import { sqliteD1 } from "./sqlite-d1.mjs";
 const origin="https://llm.veaix.com";
 const rate={limit:async()=>({success:true})};
 const post=(path,body,extra={})=>new Request(origin+path,{method:"POST",headers:{origin,"content-type":"application/json",...extra},body:JSON.stringify(body)});
@@ -43,7 +44,7 @@ test("guest challenge gates first inference and grants only browser-session chat
 test("login accepts only its own verified action and issues a hashed server-side session",async t=>{
   const db=new DatabaseSync(":memory:");t.after(()=>db.close());
   db.exec(await readFile(new URL("../schema.sql",import.meta.url),"utf8"));
-  const DB={prepare(sql){const stmt=db.prepare(sql);return {bind:(...args)=>({first:()=>stmt.get(...args),run:()=>stmt.run(...args)})};},batch:async statements=>statements.map(s=>s.run())};
+  const DB=sqliteD1(db);
   const password="local-fixture-only",salt="local-test-salt";
   const env={DB,LOGIN_RATE:rate,TURNSTILE_SECRET:"fixture",AUTH_SALT:salt,AUTH_HASH:pbkdf2Sync(password,salt,100000,32,"sha256").toString("hex")};
   const payload={email:"ionize@163.com",password,turnstileToken:"fixture-token"};
@@ -58,6 +59,7 @@ test("login accepts only its own verified action and issues a hashed server-side
   assert.equal((await worker.fetch(post("/api/login",{...payload,password:"wrong"}),env)).status,401);
   const login=await worker.fetch(post("/api/login",payload),env);
   assert.equal(login.status,200);assert.match(login.headers.get("set-cookie"),/HttpOnly; Secure; SameSite=Strict/);
+  assert.deepEqual((await login.json()).modelPreferences.recent,[]);
   const token=login.headers.get("set-cookie").match(/__Host-veaix=([a-f0-9]+)/)[1];
   const stored=db.prepare("SELECT hash FROM sessions").get();
   assert(stored);assert.notEqual(stored.hash,token);

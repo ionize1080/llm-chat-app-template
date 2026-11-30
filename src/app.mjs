@@ -19,7 +19,7 @@ let user = null,
   history = [],
   loadingFile = false;
 let useSearch = false;
-let modelHub, sitekey, guestExpires=0, verifying=false;
+let modelHub, sitekey, guestExpires=0, verifying=false, discoveringSession=true;
 const canvas = createCanvas(toast);
 let editing = null;
 const revisions = new Map();
@@ -100,8 +100,11 @@ function showNotice(s = "") {
   $("#notice").textContent = s;
   $("#notice").hidden = !s;
 }
+function waitingForModel() {
+  return mode === "chat" && (discoveringSession || modelHub?.restoring || !modelSelect.value);
+}
 function enable() {
-  send.disabled = loadingFile || (!busy && !input.value.trim() && !attachment);
+  send.disabled = !busy && (loadingFile || waitingForModel() || (!input.value.trim() && !attachment));
   send.innerHTML = icon(busy ? "stop" : "send");
   send.setAttribute("aria-label", busy ? "停止生成" : "发送消息");
   $("#upload").disabled = busy || mode === "image" || loadingFile;
@@ -203,6 +206,7 @@ function reset(next = mode) {
   renderAttachment();
   showNotice();
   setMode(next);
+  if (user && next === "chat") modelHub.restoreDefault();
   render();
   sidebar(false);
   input.focus();
@@ -441,7 +445,7 @@ function paintHistory() {
         id = h.id;
         revisions.set(id,b.revision ?? h.updated);
         messages = b.messages;
-        modelSelect.value = nextModel;
+        modelHub.selectForConversation(nextModel);
         setMode(b.mode);
         const selectedName = models.find(m=>m.id===modelSelect.value)?.name;
         showNotice(nextModel !== b.model ? "原内置模型已停用，下一条消息将使用 "+selectedName+"。" :
@@ -491,10 +495,10 @@ async function refreshHistory() {
     if (owner === user && auth === authEpoch && request === historyListEpoch) toast(e.message);
   }
 }
-async function save() {
+async function save(model) {
   if (!user || !messages.length) return;
   const conversation=id, epoch=authEpoch;
-  const record = {title:promptText(messages[0]).slice(0,36), messages, mode, model:modelSelect.value};
+  const record = {title:promptText(messages[0]).slice(0,36), messages, mode, model};
   const snapshot = JSON.stringify(record);
   async function persist() {
     if (epoch!==authEpoch || !user) return;
@@ -545,7 +549,7 @@ async function verifyGuest() {
   } finally { verifying=false; }
 }
 async function generate(retry = false) {
-  if (busy || loadingFile || verifying) return;
+  if (busy || loadingFile || verifying || waitingForModel()) return;
   if (mode === "image" && !user) { $("#login-dialog").showModal(); return; }
   historyRequestEpoch++;
   const text = input.value.trim();
@@ -613,6 +617,7 @@ async function generate(retry = false) {
       while (context.length > 1 && context[0].role !== "user") context.shift();
       if (context.some((m) => m.image) && !selected.vision)
         throw new Error("这段对话包含图片，请选择标有「视觉」的模型。");
+      modelHub.remember(selected.id);
       const r = await api("/api/chat", {
         method: "POST",
         body: JSON.stringify({
@@ -720,7 +725,7 @@ async function generate(retry = false) {
     render();
     if (scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 180) scrollEnd();
     delete response.activity;
-    await save();
+    await save(selected.id);
   }
 }
 async function readFile(file) {
@@ -749,8 +754,7 @@ async function readFile(file) {
       bitmap.close();
       attachment = { name, image: canvas.toDataURL("image/jpeg", 0.8) };
       if (!models.find((m) => m.id === modelSelect.value)?.vision) {
-        modelSelect.value = "@cf/google/gemma-4-26b-a4b-it";
-        paintModel();
+        modelHub.selectForConversation("@cf/google/gemma-4-26b-a4b-it");
         toast("已切换到 Gemma 4 以读取图片");
       }
     } else {
@@ -889,15 +893,15 @@ $("#login-form").onsubmit = async (e) => {
       await api("/api/login", { method: "POST", body: JSON.stringify(data) })
     ).json();
     if (auth !== authEpoch) return;
-    user = b.email;
     form.reset();
     $("#login-dialog").close();
     reset();
+    user = b.email;
+    discoveringSession = false;
     account();
-    paintModel();
-    await modelHub.authChanged();
+    await modelHub.authChanged(b.modelPreferences);
     await refreshHistory();
-    toast("登录成功");
+    if (auth === authEpoch) toast("登录成功");
   } catch (err) {
     $("#login-error").textContent = err.message;
   } finally {
@@ -909,18 +913,17 @@ $("#logout").onclick = async () => {
   historyRequestEpoch++;
   historyListEpoch++;
   try {
+    await modelHub.flushWrites();
     await api("/api/logout", { method: "POST", body: "{}" });
     if (auth !== authEpoch) return;
     user = null;
     revisions.clear();
     useSearch = false;
     $("#web-search").setAttribute("aria-pressed", "false");
-    modelSelect.value = MODELS[0].id;
     history = [];
     $("#account-dialog").close();
     reset();
     account();
-    paintModel();
     paintHistory();
     await modelHub.authChanged();
   } catch (e) {
@@ -974,8 +977,6 @@ document.addEventListener("drop", (e) => {
 });
 async function init() {
   const auth = authEpoch;
-  // The composer must remain usable even when session discovery is slow or
-  // superseded by an unsuccessful login attempt.
   modelSelect.replaceChildren(...models.map((m) => new Option(m.name, m.id)));
   // Session discovery determines which model catalog to load.
   setMode(
@@ -984,28 +985,21 @@ async function init() {
       : "chat",
   );
   try {
-    const b = await (await api("/api/me")).json();
+    const b = await (await api("/api/me", {signal:AbortSignal.timeout(10000)})).json();
     if (auth !== authEpoch) return;
     user = b.email;
     sitekey=b.turnstileSitekey; guestExpires=b.guestExpires||0;
-    models = b.models;
     $("#region-note").hidden = !b.restricted;
+    await modelHub.authChanged(b.modelPreferences, b.models, modelSelect.value);
   } catch {
     if (auth !== authEpoch) return;
     showNotice("暂时无法连接服务，请刷新重试。");
+  } finally {
+    discoveringSession = false;
+    enable();
   }
-  modelSelect.replaceChildren(
-    ...models.map((m) => {
-      const o = document.createElement("option");
-      o.value = m.id;
-      o.textContent = m.name;
-      return o;
-    }),
-  );
   account();
   await refreshHistory();
-  setMode(mode);
-  enable();
 }
 for (const [selector, name] of [
   ["#new-chat>span", "plus"],
@@ -1028,7 +1022,7 @@ document
   .querySelectorAll("[data-icon]")
   .forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
 $("#export").innerHTML = icon("download") + "<span>导出</span>";
-modelHub = initModelHub({ api, getUser: () => user, getModels: () => models, setModels: value => { models = value; }, getBusy: () => busy, toast, openSidebar: sidebar });
+modelHub = initModelHub({ api, getUser: () => user, getModels: () => models, setModels: value => { models = value; }, getBusy: () => busy, toast, showNotice, onModelChange: enable, openSidebar: sidebar });
 function paintModel() { modelHub?.render(); }
 function closePicker(focus = false) { modelHub?.close(focus); }
 $("#web-search").onclick = () => {
