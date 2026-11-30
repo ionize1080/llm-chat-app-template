@@ -4,11 +4,15 @@ function loadWidget() {
   if (window.turnstile) return Promise.resolve(window.turnstile);
   if (!loader) loader=new Promise((resolve,reject)=>{
     const script=document.createElement("script");
-    const failed=()=>{clearTimeout(timer);script.remove();loader=null;reject(new Error("验证组件加载失败，请检查网络后重试。"));};
+    const callback="veaixTurnstileLoaded";
+    const failed=()=>{
+      clearTimeout(timer);delete window[callback];script.remove();loader=null;
+      reject(new Error("验证组件加载失败，请检查网络后重试。"));
+    };
     const timer=setTimeout(failed,15000);
-    script.src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    window[callback]=()=>{clearTimeout(timer);delete window[callback];resolve(window.turnstile);};
+    script.src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload="+callback;
     script.async=true;script.onerror=failed;
-    script.onload=()=>{clearTimeout(timer);window.turnstile.ready(()=>resolve(window.turnstile));};
     document.head.append(script);
   });
   return loader;
