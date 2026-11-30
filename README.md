@@ -72,4 +72,4 @@ Guest uploads and generated images remain in the current page only. Logged-in te
 
 Design refinement follows [Impeccable](https://github.com/pbakaus/impeccable): a restrained Operate/Read interface, consistent SVG icons, local assets, visible focus and responsive layouts.
 
-`node test/live-search.mjs https://<origin>` additionally verifies paid-model guest denial, all four authenticated premium models and source-bearing web search. It consumes small amounts of prepaid credits and does not save chat history. Run it explicitly only against an authorized origin.
+`node test/live-search.mjs https://llm.veaix.com` verifies guest access restrictions, every currently enabled built-in premium model and web answers with sources. The optional production check consumes prepaid credits and does not save chat history.
