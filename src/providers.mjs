@@ -1,4 +1,5 @@
-// Official provider endpoints only. API keys never enter URLs or error messages.
+import { applyEffort } from "./effort.mjs";
+// Custom endpoint and key are resolved together from the authenticated connection.
 export const PROVIDERS = Object.freeze([
   { id: "openrouter", name: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", help: "https://openrouter.ai/settings/keys" },
   { id: "openai", name: "OpenAI", endpoint: "https://api.openai.com/v1", help: "https://platform.openai.com/api-keys" },
@@ -42,20 +43,36 @@ function requestScope(signal, timeout = 120000) {
   const abort = () => controller.abort();
   if (signal?.aborted) abort();
   else signal?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(abort, timeout);
+  let timer;
+  const touch = () => { clearTimeout(timer); timer = setTimeout(abort, timeout); };
+  touch();
   return {
     signal: controller.signal,
-    cancel: abort,
+    cancel: abort, touch,
     cleanup() { clearTimeout(timer); signal?.removeEventListener("abort", abort); },
   };
 }
-async function fetchSafe(url, options) {
+async function fetchSafe(url, options, inspectRejection) {
   let response;
   // Workers supports manual/follow only. Never follow a provider redirect:
   // forwarding an authentication header could expose a user's saved API key.
   try { response = await fetch(url, { ...options, redirect: "manual" }); }
   catch { throw issue(options.signal?.aborted ? "服务商请求已取消或超时，请重试。" : "无法连接服务商，请稍后重试。", 503); }
   if (!response.ok) {
+    if (inspectRejection && [400,402].includes(response.status)) {
+      // Only retry a rejected request when the router gives a numeric budget.
+      // Upstream error text is never logged or forwarded to the client.
+      let message = "";
+      try { message = (await boundedJSON(response, 48000)).error?.message || ""; } catch {}
+      const error = upstreamError(response.status);
+      const affordable = String(message).match(/can only afford\s+([\d,]+)/i);
+      const length = String(message).match(/maximum context length is\s+([\d,]+)\s+tokens/i);
+      const prompt = String(message).match(/([\d,]+)\s+(?:tokens?\s+)?in (?:your |the )?(?:prompt|messages)/i);
+      const num = m => Number(m?.[1].replace(/,/g,""));
+      const limit = affordable ? num(affordable) : length && prompt ? num(length)-num(prompt) : 0;
+      if (Number.isSafeInteger(limit) && limit>0) error.outputLimit = limit;
+      throw error;
+    }
     await response.body?.cancel().catch(() => {});
     if (response.status >= 300 && response.status < 400)
       throw issue("服务商返回了重定向，为保护密钥已停止连接。", 502);
@@ -111,7 +128,7 @@ function modelCard(provider, raw) {
     if (raw.expiration_date && Date.parse(raw.expiration_date) < Date.now()) return null;
     vision = raw.architecture.input_modalities.includes("image");
     input = price(raw.pricing?.prompt, 1e6); output = price(raw.pricing?.completion, 1e6);
-    maxOutput = raw.top_provider?.max_completion_tokens;
+    maxOutput = raw.top_provider?.max_completion_tokens ?? maxOutput;
   } else if (provider === "google") {
     if (!raw.supportedGenerationMethods?.includes("generateContent") || excluded.test(id) || /(?:^|[-/])(?:image|imagen|veo|lyria)(?:[-/]|$)|nano-banana/i.test(id)) return null;
     vision = /^gemini-/i.test(id);
@@ -147,6 +164,7 @@ function modelCard(provider, raw) {
     // A zero token rate does not imply zero image/request/tool charges.
     // Remote routes always require a signed-in account and its own provider key.
     vision, paid: true, requiresLogin: true,
+    supportsReasoning: raw.supported_parameters?.includes("reasoning") === true || raw.supported_parameters?.includes("reasoning_effort") === true,
     contextLength: positive(context), maxOutputTokens: positive(maxOutput),
     pricing: input === null && output === null ? null : { input, output, currency: "USD", unit: "1M tokens" },
     created: finite(raw.created) || (raw.created_at ? Date.parse(raw.created_at) / 1000 : null),
@@ -190,6 +208,31 @@ export async function discoverModels(provider, key, signal) {
   } finally { scope.cleanup(); }
 }
 
+export async function fetchModelList(config, key, signal) {
+  const headers = headersFor(config.protocol, key);
+  if (config.protocol === "anthropic") headers["anthropic-version"] = "2023-06-01";
+  const scope = requestScope(signal, 30000);
+  const models = new Map();
+  try {
+    let cursor = "";
+    for (let page = 0; page < 50; page++) {
+      const url = new URL(config.endpoint + "/models");
+      if (cursor) url.searchParams.set("after_id",cursor);
+      const data = await boundedJSON(await fetchSafe(url.href,{ headers,signal:scope.signal }));
+      const items = data.data || data.models;
+      if (!Array.isArray(items)) throw issue("此网关未提供兼容的模型目录，请手填模型 ID。",400);
+      for (const item of items) {
+        const id = typeof item === "string" ? item : item?.id;
+        if (typeof id === "string" && /^[a-zA-Z0-9][\w.\-/:@+]{0,199}$/.test(id) && !id.includes(".."))
+          models.set(id,{ id,maxOutputTokens:positive(item.max_output_tokens || item.top_provider?.max_completion_tokens || item.max_completion_tokens) });
+      }
+      if (!data.has_more) return [...models.values()];
+      if (!data.last_id || data.last_id === cursor) break;
+      cursor = data.last_id;
+    }
+    throw issue("模型目录分页不完整，请手填模型 ID。",400);
+  } finally { scope.cleanup(); }
+}
 function imageParts(content, target, role) {
   if (typeof content === "string") return target === "google" ? [{ text: content }] : target === "anthropic" ? [{ type: "text", text: content }] : [{ type: role === "assistant" ? "output_text" : "input_text", text: content }];
   return content.map((part) => {
@@ -203,18 +246,19 @@ function imageParts(content, target, role) {
 }
 function payloadFor(model, messages, stream) {
   const provider = model.provider;
-  const cap = Math.min(4096, positive(model.maxOutputTokens) || 4096);
-  const info = providerInfo(provider);
+  const knownClaude = /(?:^|\/)claude-(?:opus|sonnet|haiku)-5[.-]5(?:$|[-:])/.test(model.sourceModel);
+  const cap = model.maxOutputTokens || (knownClaude ? 128000 : undefined);
+  const info = model.customEndpoint ? { endpoint: model.customEndpoint } : providerInfo(provider);
   const system = messages.filter((m) => m.role === "system").map((m) => textParts(m.content)).join("\n\n");
   const turns = messages.filter((m) => m.role !== "system");
-  if (provider === "openai" && !/^gpt-(?:3\.5|4(?:-|$))|^chatgpt-4o/.test(model.sourceModel)) {
+  if (!model.customEndpoint && provider === "openai" && !/^gpt-(?:3\.5|4(?:-|$))|^chatgpt-4o/.test(model.sourceModel)) {
     return { endpoint: `${info.endpoint}/responses`, type: "responses", body: {
       model: model.sourceModel, instructions: system, stream, store: false, max_output_tokens: cap,
       input: turns.map((m) => ({ role: m.role, content: imageParts(m.content, "openai", m.role) })),
     } };
   }
   if (provider === "anthropic") return { endpoint: `${info.endpoint}/messages`, type: "anthropic", body: {
-    model: model.sourceModel, system, stream, max_tokens: cap,
+    model: model.sourceModel, system, stream, max_tokens: cap ?? 8192,
     messages: turns.map((m) => ({ role: m.role, content: imageParts(m.content, "anthropic", m.role) })),
   } };
   if (provider === "google") return { endpoint: `${info.endpoint}/models/${encodeURIComponent(model.sourceModel)}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`, type: "google", body: {
@@ -223,7 +267,8 @@ function payloadFor(model, messages, stream) {
     generationConfig: { maxOutputTokens: cap },
   } };
   const body = { model: model.sourceModel, messages, stream };
-  body[provider === "groq" ? "max_completion_tokens" : "max_tokens"] = cap;
+  const completionBudget = provider === "groq" || (provider === "openai" && /^(?:o[134]|gpt-[5-9])/.test(model.sourceModel));
+  body[completionBudget ? "max_completion_tokens" : "max_tokens"] = cap;
   return { endpoint: `${info.endpoint}/chat/completions`, type: "compatible", body };
 }
 function parsedText(data, type, streaming) {
@@ -237,12 +282,12 @@ function parsedText(data, type, streaming) {
   return textParts(streaming ? data.choices?.[0]?.delta?.content : data.choices?.[0]?.message?.content);
 }
 function isTruncated(data, type) {
-  if (type === "responses") return data.type === "response.incomplete" || data.status === "incomplete";
+  if (type === "responses") return (data.response || data).incomplete_details?.reason === "max_output_tokens";
   if (type === "anthropic") return (data.delta?.stop_reason || data.stop_reason) === "max_tokens";
   if (type === "google") return data.candidates?.[0]?.finishReason === "MAX_TOKENS";
   return data.choices?.[0]?.finish_reason === "length";
 }
-async function* sseEvents(body, onReader) {
+async function* sseEvents(body, onReader, onActivity) {
   const reader = body.getReader();
   onReader(reader);
   const decoder = new TextDecoder();
@@ -250,6 +295,7 @@ async function* sseEvents(body, onReader) {
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      if (!done) onActivity();
       pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
       if (pending.length > 1000000) throw issue("服务商流式数据异常。", 502);
       let end;
@@ -270,8 +316,8 @@ async function* sseEvents(body, onReader) {
 }
 function normalizedStream(body, type, scope) {
   let upstreamReader;
-  const iterator = sseEvents(body, (reader) => { upstreamReader = reader; })[Symbol.asyncIterator]();
-  let finished = false, anyText = false, terminal = false, length = 0;
+  const iterator = sseEvents(body, (reader) => { upstreamReader = reader; }, scope.touch)[Symbol.asyncIterator]();
+  let finished = false, anyText = false, terminal = false;
   const packet = (v) => encoder.encode(`data: ${JSON.stringify(v)}\n\n`);
   return new ReadableStream({
     async pull(controller) {
@@ -293,7 +339,8 @@ function normalizedStream(body, type, scope) {
             : type === "google" ? Boolean(data.candidates?.[0]?.finishReason)
             : Boolean(data.choices?.[0]?.finish_reason);
           const text = parsedText(data, type, true);
-          if (text) { length += text.length; if (length > 300000) throw issue("回答超过长度限制。", 502); anyText = true; controller.enqueue(packet({ response: text })); }
+          if (text) { anyText = true; controller.enqueue(packet({ response: text })); }
+          if (isTruncated(data, type)) console.info({event:"model_output_limit",protocol:type,model:scope.model,requestedOutputTokens:scope.cap});
           if (isTruncated(data, type)) controller.enqueue(packet({ warning: "回答已达到本次输出长度上限，可继续追问。" }));
           if (text || isTruncated(data, type)) return;
         }
@@ -308,19 +355,31 @@ function normalizedStream(body, type, scope) {
     async cancel() { finished = true; scope.cancel(); scope.cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {}); },
   });
 }
-export async function runProvider(model, key, messages, { stream = true, signal } = {}) {
+export async function runProvider(model, key, messages, { stream = true, signal, effort } = {}) {
   providerInfo(model.provider);
   if (typeof key !== "string" || !key) throw issue("请先配置此服务商的 API Key。", 400);
   if (typeof model.sourceModel !== "string" || /[\x00-\x1f?#\\]/.test(model.sourceModel) || model.sourceModel.includes("..")) throw issue("模型标识无效。", 400);
   const headers = headersFor(model.provider, key);
   const { endpoint, type, body } = payloadFor(model, messages, stream);
+  if (model.customEndpoint && type === "anthropic") headers["anthropic-version"] = "2023-06-01";
+  applyEffort(body, model, effort, type);
   const scope = requestScope(signal);
+  scope.model = model.customEndpoint ? "custom" : model.sourceModel;
+  scope.cap = body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens ?? null;
   try {
-    const response = await fetchSafe(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: scope.signal });
+    const send = inspect => fetchSafe(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: scope.signal }, inspect);
+    let response;
+    try { response = await send(model.provider === "openrouter"); }
+    catch (error) {
+      if (!error.outputLimit || (scope.cap && error.outputLimit >= scope.cap)) throw error;
+      body.max_tokens = error.outputLimit;
+      scope.cap = error.outputLimit;
+      response = await send(false);
+    }
     if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
       return new Response(normalizedStream(response.body, type, scope), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
     }
-    const data = await boundedJSON(response, 2000000);
+    const data = await boundedJSON(response, 16000000);
     const text = parsedText(data, type, false);
     if (!text) throw issue("模型未返回文本，请重试或切换模型。", 502);
     const result = { response: text, ...(isTruncated(data, type) ? { warning: "回答已达到本次输出长度上限，可继续追问。" } : {}) };

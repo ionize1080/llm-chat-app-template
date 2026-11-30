@@ -71,7 +71,7 @@ export async function dailyAllowance(env, kind, limit) {
       { status: 429 },
     );
 }
-export async function webSearch(env, text, cn, checkQuery) {
+export async function webSearch(env, text, cn, checkQuery, engine) {
   // Never send attachment contents or the rest of the conversation to search.
   let query = text.split("<uploaded_document")[0].trim().slice(0, 512);
   if (!query)
@@ -118,7 +118,7 @@ export async function webSearch(env, text, cn, checkQuery) {
   }
   const response = await env.AI.websearch({
     gatewayId: env.AI_GATEWAY_ID,
-    provider: "ceramic",
+    provider: engine === "exa" ? "exa" : "ceramic",
     limit: 10,
     query: cn
       ? query +

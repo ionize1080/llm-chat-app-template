@@ -96,7 +96,7 @@ test("CN moderation failure never calls generation", async () => {
   assert.equal(r.status, 400);
   assert.equal(calls, 1);
 });
-test("image prompt uses same CN restrictions", async () => {
+test("guest image generation is denied before moderation or inference", async () => {
   let calls = 0;
   const r = await worker.fetch(req("/api/image", { prompt: "赌博" }), {
     IMAGE_RATE: rate,
@@ -106,7 +106,7 @@ test("image prompt uses same CN restrictions", async () => {
       },
     },
   });
-  assert.equal(r.status, 400);
+  assert.equal(r.status, 403);
   assert.equal(calls, 0);
 });
 test("untrusted images are classified before CN generation", async () => {
@@ -262,7 +262,7 @@ test("premium models use only server configured gateway and output cap", async (
   );
   assert.equal(response.status, 200);
   assert.equal(recorded.o.gateway.id, "veaix-chat");
-  assert.equal(recorded.p.max_completion_tokens, 4096);
+  assert.equal(recorded.p.max_completion_tokens, undefined);
 });
 test("search excludes attachments and returns verifiable source metadata", async () => {
   let search, generation;

@@ -59,10 +59,14 @@ async function encryptionKey(env) {
 const associatedData = (owner, provider) => encode.encode(JSON.stringify(["veaix-byok-v1", owner, provider]));
 export async function sealKey(env, owner, provider, plaintext) {
   providerInfo(provider);
+  return sealConnectionKey(env, owner, provider, plaintext);
+}
+
+export async function sealConnectionKey(env, owner, scope, plaintext) {
   const key = await encryptionKey(env);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: associatedData(owner, provider) },
+    { name: "AES-GCM", iv, additionalData: associatedData(owner, scope) },
     key,
     encode.encode(validateKey(plaintext)),
   );

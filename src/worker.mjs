@@ -10,6 +10,9 @@ import { CN_SYSTEM_PROMPT, forbidden } from "./moderation.mjs";
 import { webSearch, searchContext, dailyAllowance } from "./search.mjs";
 import { builtinModels, getCatalog, parseRemoteModel, resolveRemoteModel, clearProviderCatalog } from "./catalog.mjs";
 import { listKeys, saveKey, verifyKey, deleteKey, storageAvailable } from "./byok.mjs";
+import { applyEffort } from "./effort.mjs";
+import { manageConnections, connectionCards, resolveConnection } from "./connections.mjs";
+import { fileInstructions } from "./file-format.mjs";
 import { runProvider } from "./providers.mjs";
 const EMAIL = "ionize@163.com";
 const json = (data, status = 200, headers = {}) =>
@@ -115,7 +118,7 @@ function validMessages(messages) {
     if (
       !["user", "assistant"].includes(m.role) ||
       typeof m.content !== "string" ||
-      m.content.length > 40000
+      (m.role === "user" && m.content.length > 60000)
     )
       throw new Error("消息格式不正确或过长");
     length += m.content.length;
@@ -132,7 +135,7 @@ function validMessages(messages) {
     }
     return out;
   });
-  if (length > 60000) throw new Error("对话内容过长，请开启新对话。");
+  if (length > 1200000) throw new Error("对话内容过长，请开启新对话。");
   if (clean.at(-1).role !== "user") throw new Error("缺少用户消息");
   return clean;
 }
@@ -161,7 +164,7 @@ async function moderate(env, messages) {
   });
   return cleanAnswer(extractText(result)).trim() === "ALLOW";
 }
-function params(model, messages, cn, stream, sources = []) {
+function params(model, messages, cn, stream, sources = [], effort, format) {
   const p = {
     messages: [
       {
@@ -174,23 +177,25 @@ function params(model, messages, cn, stream, sources = []) {
     ],
     stream,
   };
-  if (model.includes("qwen3-30b")) p.max_tokens = 2048;
-  else {
-    p.max_completion_tokens = 2048;
+  if (model.includes("qwen3-30b")) {
+    const bytes = new TextEncoder().encode(JSON.stringify(p.messages)).length;
+    p.max_tokens = Math.max(1, 32768 - bytes - 64);
+  } else {
     p.chat_template_kwargs = { enable_thinking: false };
   }
   if (model.includes("qwen3.8")) p.reasoning_effort = "low";
   if (MODELS.find((m) => m.id === model)?.paid) {
     delete p.chat_template_kwargs;
-    p.max_completion_tokens = 4096;
     if (!model.includes("kimi")) p.reasoning_effort = "low";
   }
+  if (model.startsWith("@cf/")) applyEffort(p, {id:model}, effort);
   if (sources.length) p.messages[0].content += searchContext(sources);
+  p.messages[0].content += fileInstructions(format);
   return p;
 }
-function sseText(text, sources = []) {
+function sseText(text, sources = [], warning) {
   return new Response(
-    `data: ${JSON.stringify({ response: text, sources })}\n\ndata: [DONE]\n\n`,
+    `data: ${JSON.stringify({ response: text, sources, warning })}\n\ndata: [DONE]\n\n`,
     {
       headers: {
         "Content-Type": "text/event-stream",
@@ -203,10 +208,11 @@ async function chat(request, env, ip, user) {
   await rate(env.RATE, ip);
   const b = await readJSON(request);
   const messages = validMessages(b.messages);
-  const remoteId = parseRemoteModel(b.model);
+  const custom = typeof b.model === "string" && b.model.startsWith("custom:");
+  const remoteId = custom || parseRemoteModel(b.model);
   if (remoteId && !user)
     return json({ error: "外部模型仅限登录用户使用，请先登录并配置 API Key。" }, 403);
-  const remote = remoteId ? await resolveRemoteModel(env, EMAIL, b.model, request.signal) : null;
+  const remote = custom ? await resolveConnection(env, EMAIL, b.model) : remoteId ? await resolveRemoteModel(env, EMAIL, b.model, request.signal) : null;
   const model = remote?.model || (b.model ? MODELS.find((m) => m.id === b.model) : MODELS[0]);
   if (!model) return json({ error: "模型不存在，请刷新页面。" }, 400);
   if ((model.paid || b.search === true) && !user)
@@ -217,7 +223,7 @@ async function chat(request, env, ip, user) {
   if (cn && !(await moderate(env, messages))) return sseText(REFUSAL);
   let sources = [];
   if (b.search === true) {
-    sources = await webSearch(env, messages.at(-1).content, cn, moderate);
+    sources = await webSearch(env, messages.at(-1).content, cn, moderate, b.searchEngine);
     if (!sources.length)
       return sseText(
         cn
@@ -239,11 +245,11 @@ async function chat(request, env, ip, user) {
   if (remote) await dailyAllowance(env, "byok", 500);
   if (cn) {
     const result = remote ? await runProvider(
-      model, remote.key, params(model.id, messages, true, false, sources).messages,
-      { stream: false, signal: request.signal },
+      model, remote.key, params(model.id, messages, true, false, sources, undefined, b.format).messages,
+      { stream: false, signal: request.signal, effort: b.effort },
     ) : await env.AI.run(
       model.id,
-      params(model.id, messages, true, false, sources),
+      params(model.id, messages, true, false, sources, b.effort, b.format),
       options,
     );
     const answer = cleanAnswer(extractText(result));
@@ -253,14 +259,14 @@ async function chat(request, env, ip, user) {
       !(await moderate(env, [{ role: "user", content: answer }]))
     )
       return sseText(REFUSAL);
-    return sseText(answer, sources);
+    return sseText(answer, sources, result?.warning);
   }
   const stream = remote ? await runProvider(
-    model, remote.key, params(model.id, messages, false, true, sources).messages,
-    { stream: true, signal: request.signal },
+    model, remote.key, params(model.id, messages, false, true, sources, undefined, b.format).messages,
+    { stream: true, signal: request.signal, effort: b.effort },
   ) : await env.AI.run(
     model.id,
-    params(model.id, messages, false, true, sources),
+    params(model.id, messages, false, true, sources, b.effort, b.format),
     options,
   );
   const body = stream instanceof Response ? stream.body : stream;
@@ -301,6 +307,7 @@ async function chat(request, env, ip, user) {
   return sseText(cleanAnswer(extractText(stream)), sources);
 }
 async function generateImage(request, env, ip, user) {
+  if (!user) return json({error:"请登录后使用图片生成。"},403);
   await rate(env.IMAGE_RATE, ip);
   const b = await readJSON(request, 10000);
   if (
@@ -365,7 +372,18 @@ export default {
       if (path === "/api/models" && request.method === "GET") {
         const refresh = url.searchParams.get("refresh") === "1";
         if (refresh) await rate(env.RATE, "catalog:" + ip);
-        return json(await getCatalog(env, user ? EMAIL : null, refresh, request.signal));
+        const catalog = await getCatalog(env, user ? EMAIL : null, refresh, request.signal);
+        if (user) catalog.models.unshift(...connectionCards(await manageConnections(env, EMAIL, "list", {})));
+        return json(catalog);
+      }
+      if (path === "/api/connections" || path === "/api/connections/discover") {
+        if (!user) return json({error:"请先登录后管理自定义连接。"},401);
+        const action = path.endsWith("/discover") && request.method === "POST" ? "discover"
+          : path === "/api/connections" && ({ GET:"list", PUT:"save", DELETE:"delete" })[request.method];
+        if (!action) return json({error:"请求方法不支持。"},405);
+        if (action !== "list") await rate(env.LOGIN_RATE, "connection:"+ip);
+        const input = action === "list" ? {} : await readJSON(request, 150000);
+        return json(await manageConnections(env,EMAIL,action,input,request.signal));
       }
       if (path === "/api/keys" || path.startsWith("/api/keys/")) {
         if (!user) return json({ error: "请先登录后管理 API Key。" }, 401);
@@ -468,7 +486,7 @@ export default {
                   title,
                   messages: b.messages,
                   mode: b.mode === "image" ? "image" : "chat",
-                  model: MODELS.some((m) => m.id === b.model) || parseRemoteModel(b.model)
+                  model: MODELS.some((m) => m.id === b.model) || parseRemoteModel(b.model) || /^custom:[a-f0-9-]{36}:/.test(b.model)
                     ? b.model
                     : MODELS[0].id,
                 }),

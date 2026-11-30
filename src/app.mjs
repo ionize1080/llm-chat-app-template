@@ -1,3 +1,5 @@
+import { filesIn } from "./file-format.mjs";
+import { artifactCard } from "./artifacts.mjs";
 import { icon } from "./icons.mjs";
 import { initModelHub } from "./model-ui.mjs";
 import DOMPurify from "dompurify";
@@ -63,6 +65,7 @@ function enable() {
   modelSelect.disabled = busy;
   $("#model-trigger").disabled = busy;
   $("#web-search").disabled = busy;
+  $("#generation-options").inert = busy;
   $("#browse-models").disabled = busy;
   $("#keys-open").disabled = busy;
   document
@@ -94,6 +97,7 @@ function setMode(next) {
   $("#upload").hidden = mode === "image";
   $(".tool-divider").hidden = mode === "image";
   $("#web-search").hidden = mode === "image";
+  $("#generation-options").hidden = mode === "image";
   closePicker();
   paintModel();
   input.placeholder =
@@ -237,7 +241,11 @@ function render() {
             : "正在思考，稍等片刻…") +
         "</span>";
     } else {
-      const parsed = parseMathMarkdown(cleanAnswer(m.content));
+      const content = cleanAnswer(m.content);
+      const files = filesIn(content);
+      let prose = content;
+      for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
+      const parsed = parseMathMarkdown(prose);
       body.innerHTML = DOMPurify.sanitize(
         parsed.html,
         {
@@ -263,6 +271,7 @@ function render() {
           slot.textContent = parsed.math[index].tex;
         }
       });
+      for (const file of files) body.append(artifactCard(file, toast));
     }
     if (m.error) {
       const err = document.createElement("p");
@@ -434,6 +443,7 @@ function account() {
 }
 async function generate(retry = false) {
   if (busy || loadingFile) return;
+  if (mode === "image" && !user) { $("#login-dialog").showModal(); return; }
   historyRequestEpoch++;
   const text = input.value.trim();
   if (!retry && !text && !attachment) return;
@@ -471,7 +481,10 @@ async function generate(retry = false) {
   enable();
   render();
   scrollEnd();
-  const timeout = setTimeout(() => controller.abort("timeout"), 180000);
+  let timeout;
+  const activeController = controller;
+  const resetTimeout = () => { clearTimeout(timeout); timeout = setTimeout(() => activeController.abort("timeout"), 180000); };
+  resetTimeout();
   try {
     if (mode === "image") {
       const r = await api("/api/image", {
@@ -496,6 +509,9 @@ async function generate(retry = false) {
         body: JSON.stringify({
           model: selected.id,
           search: useSearch,
+          searchEngine: $("#search-engine").value,
+          effort: $("#effort").value,
+          format: $("#file-format").value,
           messages: context.map((m) => ({
             role: m.role,
             content: m.content,
@@ -536,11 +552,12 @@ async function generate(retry = false) {
         if (obj.choices?.[0]?.finish_reason) {
           ended = true;
           if (obj.choices[0].finish_reason === "length")
-            response.error = "已达到单次输出上限，可以继续追问。";
+            showNotice("已达到模型本次输出上限，可以继续追问。");
         }
       };
       while (true) {
         const { value, done } = await reader.read();
+        if (!done) resetTimeout();
         buffer += done
           ? decoder.decode()
           : decoder.decode(value, { stream: true });
@@ -897,6 +914,7 @@ $("#web-search").onclick = () => {
   }
   useSearch = !useSearch;
   $("#web-search").setAttribute("aria-pressed", String(useSearch));
+  $("#search-engine").disabled = !useSearch;
   toast(useSearch ? "已开启联网搜索 · 使用站点付费余额" : "已关闭联网搜索");
 };
 matchMedia("(max-width:760px)").addEventListener("change", () =>

@@ -140,7 +140,7 @@ test("OpenAI Responses conversion disables storage and preserves images/history"
     assert.equal(url, "https://api.openai.com/v1/responses");
     assert.equal(init.redirect, "manual");
     const body = JSON.parse(init.body);
-    assert.equal(body.store, false); assert.equal(body.max_output_tokens, 4096);
+    assert.equal(body.store, false); assert.equal(body.max_output_tokens, undefined);
     assert.equal(body.instructions, "Be concise.");
     assert.equal(body.temperature, undefined);
     assert.equal(body.input[0].content[1].type, "input_image");
@@ -152,7 +152,7 @@ test("OpenAI Responses conversion disables storage and preserves images/history"
 });
 
 test("Responses SSE handles split UTF8, CRLF, comments, multiline data, and truncation", async (t) => {
-  mockFetch(t, async () => chunks(': heartbeat\r\nevent: response.output_text.delta\r\ndata: {"type":"response.output_text.delta",\r\ndata: "delta":"你好"}\r\n\r\ndata: {"type":"response.reasoning_summary_text.delta","delta":"Hidden"}\r\n\r\ndata: {"type":"response.incomplete"}\r\n\r\ndata: [DONE]\r\n\r\n', 1));
+  mockFetch(t, async () => chunks(': heartbeat\r\nevent: response.output_text.delta\r\ndata: {"type":"response.output_text.delta",\r\ndata: "delta":"你好"}\r\n\r\ndata: {"type":"response.reasoning_summary_text.delta","delta":"Hidden"}\r\n\r\ndata: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}\r\n\r\ndata: [DONE]\r\n\r\n', 1));
   const r = await runProvider(model("openai", "gpt-new"), "secret-test", messages);
   const text = await r.text();
   assert.match(text, /你好/); assert(!text.includes("Hidden")); assert.match(text, /warning/); assert.match(text, /\[DONE\]/);

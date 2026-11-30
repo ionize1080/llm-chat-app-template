@@ -48,6 +48,7 @@
               <div class="picker-footer"><p class="picker-note">价格为每百万 token 的美元参考价。</p><button id="model-login" class="text-btn" hidden>登录解锁</button><button id="model-keys" class="text-btn"><span data-icon="key"></span>管理密钥</button></div>
             </div>
           </div><span id="image-model" hidden>FLUX.1 Schnell</span><button id="web-search" class="search-toggle" aria-pressed="false" title="联网搜索 · 登录专属"><span data-icon="globe"></span><span>联网</span></button>
+          <details id="generation-options"><summary title="生成设置">选项</summary><div class="generation-panel"><label>输出格式<select id="file-format"><option value="">自动识别</option><option value="pptx">PowerPoint (.pptx)</option><option value="docx">Word (.docx)</option><option value="html">网页 (.html)</option></select></label><label>思考等级<select id="effort" aria-label="思考等级"><option value="">模型默认</option></select></label><label>联网搜索引擎<select id="search-engine"><option value="ceramic">Ceramic · 标准</option><option value="exa">Exa · 网页摘录</option></select></label></div></details>
         </div><button id="send" class="send" aria-label="发送消息" disabled></button></div>
       </div>
       <div class="composer-caption"><span id="privacy-note">游客对话不会保存，刷新即清空。</span><span>Enter 发送 · Shift + Enter 换行</span></div><div id="region-note" hidden>当前地区启用内容过滤，部分话题不可用。</div>
@@ -58,6 +59,7 @@
   <dialog id="account-dialog" aria-labelledby="account-title"><div class="dialog-content"><button class="dialog-close icon-btn" aria-label="关闭"><span data-icon="close"></span></button><span class="account-dialog-icon" data-icon="user"></span><h2 id="account-title">你的空间</h2><p id="user-email"></p><button id="account-keys" class="settings-row"><span data-icon="key"></span><span>模型与 API 密钥<small>管理已保存的连接</small></span><span data-icon="arrow"></span></button><p class="account-privacy">历史记录仅登录后可见。上传内容会发送给所选模型用于回答；登录后的对话与附件内容随会话保存。</p><button id="logout" class="secondary full-width">退出登录</button></div></dialog>
   <dialog id="keys-dialog" class="keys-dialog" aria-labelledby="keys-title">
     <div class="keys-header"><div><h2 id="keys-title">连接你的模型</h2><p>使用自己的 API 密钥，选择适合你的智能。</p></div><button class="dialog-close icon-btn" aria-label="关闭密钥设置"><span data-icon="close"></span></button></div>
+    <button type="button" id="custom-open" class="secondary custom-entry">自定义兼容连接</button>
     <div class="keys-layout"><nav id="key-providers" aria-label="密钥服务商"></nav><section class="key-detail" aria-live="polite">
       <div class="key-provider-heading"><span id="key-provider-symbol" class="provider-symbol"></span><div><h3 id="key-provider-name">OpenRouter</h3><p id="key-provider-purpose">一个连接，访问多个模型家族</p></div></div>
       <div id="key-saved" class="key-saved" hidden><span data-icon="check"></span><div><strong id="key-mask"></strong><small id="key-saved-time"></small></div><span class="connection-state">已连接</span></div>
@@ -65,6 +67,21 @@
       <div class="key-delete-row" id="key-delete-row" hidden><button id="key-delete" class="danger-btn">移除已保存的密钥</button><div id="key-delete-confirm" hidden><p>移除后，此服务商的模型需要重新连接才能使用。</p><button id="key-delete-cancel" class="secondary">取消</button><button id="key-delete-yes" class="danger-btn">确认移除</button></div></div>
       <div class="key-security"><span data-icon="shield"></span><p>明文密钥不会保存在浏览器。请求经本站服务器转发至所选服务商，API 费用由你的服务商账户承担。聊天订阅不等同于 API 额度。</p></div>
     </section></div>
+  </dialog>
+  <dialog id="connections-dialog" aria-labelledby="connections-title">
+    <form id="connection-form" class="connection-form">
+      <div class="connection-heading"><h2 id="connections-title">自定义兼容连接</h2><button type="button" id="connection-close" aria-label="关闭">关闭</button></div>
+      <label>已保存的连接<select id="connection-id"><option value="">新建连接</option></select></label>
+      <div class="connection-pair"><label>连接名称<input name="name" maxlength="80" placeholder="我的 Claude 网关"></label><label>接口协议<select name="protocol"><option value="anthropic">Anthropic Messages</option><option value="openai">OpenAI Chat Completions</option></select></label></div>
+      <label>API 地址<input type="url" name="endpoint" required placeholder="https://gateway.example.com/v1" autocomplete="off"></label>
+      <label>此网关的 API Key<input type="password" name="key" autocomplete="new-password" placeholder="更换地址时需重新填写"></label>
+      <div class="connection-heading"><label for="connection-models">启用的模型 ID</label><button id="connection-discover" type="button">获取模型</button></div>
+      <select id="discovered-models" aria-label="从目录添加模型" hidden></select>
+      <textarea name="models" id="connection-models" rows="3" required placeholder="每行一个模型 ID，也可从上方目录添加"></textarea>
+      <label>网关输出上限（可选，token）<input type="number" name="maxOutputTokens" min="1" max="2000000" placeholder="优先采用模型目录公布值"></label>
+      <p id="connection-status" role="status"></p>
+      <div class="key-form-actions"><button type="button" id="connection-delete" hidden>移除连接</button><button type="submit" class="primary">保存连接</button></div>
+    </form>
   </dialog>
   <div id="toast" role="status" hidden></div>
 </body>

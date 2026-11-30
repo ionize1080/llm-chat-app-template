@@ -1,7 +1,9 @@
+import { effortLevels } from "./effort.mjs";
+import { initConnections } from "./connection-ui.mjs";
 import { icon } from "./icons.mjs";
 
 const $ = (s) => document.querySelector(s);
-const names = {cloudflare:"Cloudflare",openrouter:"OpenRouter",openai:"OpenAI",anthropic:"Anthropic",google:"Google AI",deepseek:"DeepSeek",xai:"xAI",mistral:"Mistral",groq:"Groq",qwen:"Qwen · 国际站"};
+const names = {custom:"自定义网关",cloudflare:"Cloudflare",openrouter:"OpenRouter",openai:"OpenAI",anthropic:"Anthropic",google:"Google AI",deepseek:"DeepSeek",xai:"xAI",mistral:"Mistral",groq:"Groq",qwen:"Qwen · 国际站"};
 const docs = {openrouter:"https://openrouter.ai/settings/keys",openai:"https://platform.openai.com/api-keys",anthropic:"https://console.anthropic.com/settings/keys",google:"https://aistudio.google.com/apikey",deepseek:"https://platform.deepseek.com/api_keys",xai:"https://console.x.ai/",mistral:"https://console.mistral.ai/api-keys/",groq:"https://console.groq.com/keys",qwen:"https://modelstudio.console.alibabacloud.com/"};
 const purposes = {openrouter:"一个连接，访问多个模型家族",openai:"连接你的 OpenAI API 账户",anthropic:"使用单工作区 API 密钥连接 Claude",google:"连接 Google AI Studio 的 Gemini 模型",deepseek:"连接 DeepSeek 官方 API",xai:"通过 xAI API 使用 Grok",mistral:"连接 Mistral 官方模型服务",groq:"通过 Groq 运行高速推理",qwen:"使用阿里云国际站（新加坡）的 API 密钥"};
 const marks = {cloudflare:"CF",openrouter:"OR",openai:"O",anthropic:"A",google:"G",deepseek:"D",xai:"x",mistral:"M",groq:"g",qwen:"Q"};
@@ -77,6 +79,14 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
       selected = models.find(available) || models[0];
       if (selected) select.value = selected.id;
     }
+    const effort = $("#effort");
+    const levels = effortLevels(selected);
+    if (effort.dataset.model !== selected?.id) {
+      effort.dataset.model = selected?.id || "";
+      effort.replaceChildren(new Option("模型默认",""),...levels.map(level=>new Option(({low:"低",medium:"中",high:"高",xhigh:"很高",max:"最高"})[level],level)));
+    }
+    effort.disabled = !levels.length;
+    $("#search-engine").disabled = !getUser() || !$("#web-search").getAttribute("aria-pressed")?.includes("true");
     $("#model-label").textContent = selected?.name || "选择模型";
     $("#model-trigger").title = selected ? `${selected.name} · ${selected.note || names[modelProvider(selected)] || ""}` : "选择模型";
     $("#model-count").textContent = String(models.length);
@@ -121,7 +131,7 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
       if (m.contextLength) details.push(`${new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:1}).format(m.contextLength)} 上下文`);
       if (m.pricing && (m.pricing.input != null || m.pricing.output != null)) details.push(`输入 ${cost(m.pricing.input)} · 输出 ${cost(m.pricing.output)}`);
       else if (provider !== "cloudflare") details.push("价格以服务商账单为准");
-      option.innerHTML = `${symbol(vendor(m))}<span class="model-option-copy"><span class="model-option-title"><strong>${escape(m.name)}</strong>${m.vision ? '<span class="model-tag">视觉</span>' : ""}</span><small>${escape(provider === "cloudflare" ? (m.note || "").split(" · ")[0] : m.sourceModel || m.id)}</small>${details.length ? `<span class="model-option-details">${details.map(d => `<span>${escape(d)}</span>`).join("")}</span>` : ""}</span><span class="model-option-status ${available(m) ? "ready" : ""}">${locked ? icon("lock") : m.id === selected?.id ? icon("check") : ""}${status}</span>`;
+      option.innerHTML = `${symbol(vendor(m))}<span class="model-option-copy"><span class="model-option-title"><strong>${escape(m.name)}</strong>${m.vision ? '<span class="model-tag">视觉</span>' : ""}</span><small>${escape(provider === "cloudflare" ? (m.note || "").split(" · ")[0] : provider === "custom" ? m.note : m.sourceModel || m.id)}</small>${details.length ? `<span class="model-option-details">${details.map(d => `<span>${escape(d)}</span>`).join("")}</span>` : ""}</span><span class="model-option-status ${available(m) ? "ready" : ""}">${locked ? icon("lock") : m.id === selected?.id ? icon("check") : ""}${status}</span>`;
       option.onclick = () => {
         if (locked) return login();
         if (!available(m)) return openKeys(provider);
@@ -249,12 +259,13 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
   }
   async function authChanged() {
     authVersion++; keys=[];storageAvailable=false;clearKeyInput();
-    if(!getUser()) {pendingKeys=null;$("#keys-dialog").close();}
+    if(!getUser()) {$("#connections-dialog").close();pendingKeys=null;$("#keys-dialog").close();}
     // Do not retain a private native-provider catalog after logout.
     if(!getUser()) setModels(getModels().filter(m=>modelProvider(m)==="cloudflare" || modelProvider(m)==="openrouter").map(m=>modelProvider(m)==="cloudflare"?m:{...m,available:false}));
     loading=false;await refresh();
     if(getUser() && pendingKeys) {const next=pendingKeys;pendingKeys=null;await openKeys(next);}
   }
+  initConnections({api, refresh, getUser, toast});
   $("#model-trigger").onclick=()=>$("#model-picker").hidden?open():close();
   $("#browse-models").onclick=open;
   $("#models-close").onclick=()=>close(true);
