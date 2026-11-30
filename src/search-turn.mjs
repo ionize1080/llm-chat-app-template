@@ -23,7 +23,7 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
       if (data.error || data.errors?.length) { await emit(data); return; }
       if (data.sources?.length) await emit({sources:data.sources});
       if (data.warning) await emit({warning:data.warning,truncated:data.truncated});
-      if (data.activity?.stage === "model") await emit({activity:{stage:"model"}});
+      if (data.activity?.stage === "model" || data.activity?.stage === "waiting") await emit({activity:data.activity});
       pending += extractText(data);
       if (!collecting) {
         const start = pending.indexOf(marker);

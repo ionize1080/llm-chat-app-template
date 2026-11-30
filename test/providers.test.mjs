@@ -220,7 +220,9 @@ test("an interrupted stream after partial text is explicitly marked incomplete",
 test("a Fable gateway finishes on its Anthropic stop event even if the HTTP body stays open", async t=>{
   let stopped=false;
   mockFetch(t,async(_url,init)=>{
-    assert.equal(JSON.parse(init.body).max_tokens,128000);
+    const payload=JSON.parse(init.body);
+    assert.equal(payload.max_tokens,128000);
+    assert.equal(payload.output_config.effort,"medium");
     return new Response(new ReadableStream({start(controller) {
       const events=[{type:"content_block_delta",delta:{type:"thinking_delta",thinking:"PRIVATE_THOUGHT"}},
         {type:"content_block_start",content_block:{type:"text",text:"首字"}},
@@ -229,8 +231,29 @@ test("a Fable gateway finishes on its Anthropic stop event even if the HTTP body
       controller.enqueue(new TextEncoder().encode(events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")));
     },cancel(){stopped=true;}}),{headers:{"content-type":"text/event-stream"}});
   });
-  const {body}=await runProvider({...model("anthropic","claude-fable-5-2"),customEndpoint:"https://gateway.example/v1"},"fixture",messages);
+  const {body}=await runProvider({...model("anthropic","claude-fable-5-2"),customEndpoint:"https://gateway.example/v1"},"fixture",messages,{effort:"medium"});
   const out=await new Response(body).text();
   assert(out.includes("首字") && out.includes("正文") && out.includes("[DONE]"));
   assert(out.includes('"stage":"model"'));assert(!out.includes("PRIVATE_THOUGHT"));assert(stopped);
+});
+
+test("the first visible word may arrive after two minutes, while an unresponsive stream still has a deadline",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout","setInterval"],now:1000});
+  let upstream, signal;
+  mockFetch(t,async(_url,init)=>{
+    assert.equal(init.headers.accept,"text/event-stream");
+    assert.equal(init.headers["accept-encoding"],"identity");
+    signal=init.signal;
+    return new Response(new ReadableStream({start(c){
+      upstream=c;signal.addEventListener("abort",()=>c.error(new Error("aborted")),{once:true});
+    }}),{headers:{"content-type":"text/event-stream"}});
+  });
+  const first=await runProvider(model("anthropic","claude-fable-5-2"),"fixture",messages);
+  const complete=first.text();t.mock.timers.tick(130000);
+  assert.equal(signal.aborted,false);
+  upstream.enqueue(new TextEncoder().encode('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"正文"}}\n\ndata: {"type":"message_stop"}\n\n'));
+  const result=await complete;assert(result.includes("正文") && result.includes("[DONE]"));
+  const silent=await runProvider(model("anthropic","claude-fable-5-2"),"fixture",messages);
+  const timeout=silent.text();t.mock.timers.tick(481000);assert(signal.aborted);
+  assert((await timeout).includes("长时间未返回"));
 });

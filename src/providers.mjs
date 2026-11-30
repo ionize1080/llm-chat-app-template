@@ -44,7 +44,7 @@ function requestScope(signal, timeout = 120000) {
   if (signal?.aborted) abort();
   else signal?.addEventListener("abort", abort, { once: true });
   let timer;
-  const touch = () => { clearTimeout(timer); timer = setTimeout(abort, timeout); };
+  const touch = (duration = timeout) => { clearTimeout(timer); timer = setTimeout(abort, duration); };
   touch();
   return {
     signal: controller.signal,
@@ -335,11 +335,22 @@ function logPromptUsage(data,scope,type) {
   console.info({event:"prompt_cache_usage",protocol:type,model:scope.model,inputTokens:input,cachedTokens:cached});
 }
 function normalizedStream(body, type, scope) {
-  let upstreamReader;
-  const iterator = sseEvents(body, (reader) => { upstreamReader = reader; })[Symbol.asyncIterator]();
-  let finished = false, anyText = false, terminal = false, limited = false, lastProgress = 0;
+  let upstreamReader, heartbeat, finished = false, anyText = false, terminal = false, limited = false, lastProgress = 0;
+  const started = Date.now(), firstTextDeadline = started + 480000;
+  // Long reasoning turns can send only transport heartbeats before the first
+  // visible word. Keep a bounded first-text deadline even if pings continue.
+  const touch = () => scope.touch(anyText ? 120000 : Math.max(1,firstTextDeadline-Date.now()));
+  const iterator = sseEvents(body, reader => { upstreamReader = reader; }, touch)[Symbol.asyncIterator]();
+  touch();
   const packet = (v) => encoder.encode(`data: ${JSON.stringify(v)}\n\n`);
   return new ReadableStream({
+    start(controller) {
+      heartbeat=setInterval(()=>{
+        if (!finished && !anyText && controller.desiredSize > 0 && Date.now()-lastProgress >= 12000) {
+          lastProgress=Date.now(); controller.enqueue(packet({activity:{stage:"waiting"}}));
+        }
+      },12000);
+    },
     async pull(controller) {
       try {
         while (!finished) {
@@ -348,7 +359,7 @@ function normalizedStream(body, type, scope) {
           const { value, done } = terminal ? {done:true} : await iterator.next();
           if (finished) return;
           if (done || value === "[DONE]") {
-            finished = true;
+            finished = true; clearInterval(heartbeat);
             if (!anyText) controller.enqueue(packet({ error: limited ? "模型在输出正文前已用完输出额度。可调低思考等级或调整网关输出上限后重试。" : "模型未返回文本，请重试或切换模型。" }));
             else if (done && !terminal) controller.enqueue(packet({ error: "服务商连接提前结束，回答可能不完整。请重试。" }));
             controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
@@ -356,16 +367,17 @@ function normalizedStream(body, type, scope) {
           }
           let data;
           try { data = JSON.parse(value); } catch { throw issue("服务商流式数据无法读取。", 502); }
-          // Transport-only pings must not extend the upstream idle deadline.
           if (data.type === "ping") continue;
-          scope.touch();
           terminal ||= type === "responses" ? ["response.completed", "response.incomplete"].includes(data.type)
             : type === "anthropic" ? data.type === "message_stop" || !!(data.delta?.stop_reason || data.stop_reason)
             : type === "google" ? Boolean(data.candidates?.[0]?.finishReason)
             : Boolean(data.choices?.[0]?.finish_reason);
           logPromptUsage(data,scope,type);
           const text = parsedText(data, type, true);
-          if (text) { anyText = true; controller.enqueue(packet({ response: text })); }
+          if (text) {
+            if (!anyText) { anyText=true;clearInterval(heartbeat);touch(); }
+            controller.enqueue(packet({ response: text }));
+          }
           if (isTruncated(data, type)) {
             limited = true;
             console.info({event:"model_output_limit",protocol:type,model:scope.model,requestedOutputTokens:scope.cap});
@@ -379,13 +391,13 @@ function normalizedStream(body, type, scope) {
         }
       } catch {
         if (finished) return;
-        finished = true;
+        finished = true; clearInterval(heartbeat);
         controller.enqueue(packet({ error: scope.signal.aborted ? "服务商长时间未返回模型数据，请重试或切换模型。" : "服务商连接中断或返回错误，回答未完成。请重试。" }));
         controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
         scope.cancel(); scope.cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {});
       }
     },
-    async cancel() { finished = true; scope.cancel(); scope.cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {}); },
+    async cancel() { finished = true; clearInterval(heartbeat); scope.cancel(); scope.cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {}); },
   });
 }
 export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity } = {}) {
@@ -393,6 +405,7 @@ export async function runProvider(model, key, messages, { stream = true, signal,
   if (typeof key !== "string" || !key) throw issue("请先配置此服务商的 API Key。", 400);
   if (typeof model.sourceModel !== "string" || /[\x00-\x1f?#\\]/.test(model.sourceModel) || model.sourceModel.includes("..")) throw issue("模型标识无效。", 400);
   const headers = headersFor(model.provider, key);
+  if (stream) { headers.accept="text/event-stream"; headers["accept-encoding"]="identity"; }
   const { endpoint, type, body } = payloadFor(model, messages, stream);
   if (model.customEndpoint && type === "anthropic") headers["anthropic-version"] = "2023-06-01";
   if (!model.customEndpoint && messages.length >= 3 &&

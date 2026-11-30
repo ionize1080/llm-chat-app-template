@@ -3,6 +3,7 @@ export function effortLevels(model) {
   if (!model) return [];
   const id = model.sourceModel || model.id || "";
   const protocol = model.protocol || model.provider;
+  if (protocol === "anthropic" && /(?:^|\/)claude-fable-5(?:[.-][12])?(?:$|[-:])/i.test(id)) return [...common,"xhigh","max"];
   if (protocol === "anthropic" && /(?:opus|sonnet)[-.](?:5|4[-.]6)/i.test(id))
     return /(?:opus|sonnet)[-.]5[-.]5/i.test(id) ? [...common,"xhigh","max"] : common;
   if (protocol === "openrouter") return model.supportsReasoning ? common : [];

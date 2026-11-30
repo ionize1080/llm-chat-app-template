@@ -413,6 +413,8 @@ dialog small {display:block;font-size:11px;color:var(--muted);line-height:1.8;ma
 .body blockquote {border-color:var(--line)}
 .body a {text-decoration-color:color-mix(in srgb,var(--green) 58%,transparent)}
 .loading:empty {display:none}
+.wait-time {color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.wait-time:empty {display:none}
 .scroll-bottom {box-shadow:0 2px 10px #36221515}
 .model-search kbd,.new-chat kbd {font-size:10px;line-height:1.5;border:1px solid currentColor;border-radius:4px;padding:0 4px;opacity:.78}
 dialog input,.model-search {transition:border-color .15s}

@@ -296,14 +296,12 @@ function render(streaming = false) {
         body.append(img);
       }
     } else if (!m.content && busy && index === messages.length - 1) {
-      body.innerHTML =
-        '<span class="loading">' +
-        (m.activity === "search"
-          ? ""
-          : mode === "image"
-            ? "正在创作画面，稍等片刻…"
-            : m.activity === "model" ? "模型正在处理…" : "正在思考…") +
-        "</span>";
+      if (m.activity !== "search") {
+        const loading = document.createElement("span"), elapsed = document.createElement("span");
+        loading.className = "loading"; elapsed.className = "wait-time"; elapsed.ariaHidden = "true";
+        loading.textContent = mode === "image" ? "正在创作画面…" : m.activity === "model" ? "模型正在处理…" : "正在等待模型…";
+        loading.append(elapsed); body.append(loading); showElapsed(elapsed,m.startedAt);
+      }
     } else {
       const content = cleanAnswer(visibleContent[index]);
       const prompt = messages[index-1];
@@ -567,6 +565,11 @@ function account() {
     ? "对话自动保存到你的账户。"
     : "游客对话不会保存，刷新即清空。";
 }
+function showElapsed(el,started) {
+  if (!el || !started) return;
+  const seconds = Math.floor((Date.now()-started)/1000);
+  el.textContent = seconds < 10 ? "" : seconds < 60 ? seconds+" 秒" : Math.floor(seconds/60)+" 分 "+(seconds%60)+" 秒";
+}
 async function siteChallenge(action) {
   if (!sitekey) sitekey=(await (await api("/api/me")).json()).turnstileSitekey;
   return challenge(action,sitekey);
@@ -616,6 +619,7 @@ async function generate(retry = false) {
   const response = {
     role: "assistant",
     content: "",
+    startedAt:Date.now(),
     model: mode === "image" ? "FLUX.1 Schnell" : selected.name,
     search: mode === "chat" && useSearch,
     ...(mode === "chat" && useSearch ? {searched:false} : {}),
@@ -628,6 +632,7 @@ async function generate(retry = false) {
   render();
   scrollEnd();
   let timeout;
+  const waitClock = setInterval(()=>showElapsed($("#messages .message:last-child .wait-time"),response.startedAt),5000);
   const activeController = controller;
   const resetTimeout = () => { clearTimeout(timeout); timeout = setTimeout(() => activeController.abort("timeout"), 180000); };
   resetTimeout();
@@ -754,6 +759,7 @@ async function generate(retry = false) {
     }
   } finally {
     clearTimeout(timeout);
+    clearInterval(waitClock);
     busy = false;
     controller = null;
     enable();
