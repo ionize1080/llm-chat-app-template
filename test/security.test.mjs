@@ -247,6 +247,16 @@ test("logged in free chat does not use the paid gateway", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(options, {});
 });
+test("a brief follow-up asks for the current answer even after an Office document",async()=>{
+  const fence=String.fromCharCode(96).repeat(3);
+  const history=[{role:"user",content:"生成 Word 便签"},{role:"assistant",content:fence+"veaix-docx\n# Note\n5 minutes\n"+fence},{role:"user",content:"把五分钟换算成秒，直接给出数字。"}];
+  const response=await worker.fetch(signedRequest({messages:history}),{DB,RATE:rate,AI:{run:async(_id,p)=>{
+    assert.equal(p.messages[2].content,history[1].content);
+    assert.match(p.messages.at(-1).content,/直接给出数字。[\s\S]*Do not repeat a previous file/);
+    return {response:"300"};
+  }}});
+  assert.match(await response.text(),/300/);
+});
 test("premium models use only server configured gateway and output cap", async () => {
   let recorded;
   const response = await worker.fetch(
