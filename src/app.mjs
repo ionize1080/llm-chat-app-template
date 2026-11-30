@@ -5,7 +5,7 @@ import { challenge } from "./challenge-ui.mjs";
 import { initModelHub } from "./model-ui.mjs";
 import DOMPurify from "dompurify";
 import { mathConversation, parseMathMarkdown, renderMathHTML } from "./math-markdown.mjs";
-import { MODELS, cleanAnswer, extractText } from "./shared.mjs";
+import { MODELS, retiredModels, cleanAnswer, extractText } from "./shared.mjs";
 import { publicURL } from "./search.mjs";
 const $ = (s) => document.querySelector(s);
 let user = null,
@@ -433,13 +433,19 @@ function paintHistory() {
       try {
         const b = await (await api("/api/history/" + h.id)).json();
         if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch) return;
+        const nextModel = retiredModels.get(b.model) || b.model;
+        if (!models.some(m=>m.id===nextModel)) await modelHub.refresh();
+        if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch || busy) return;
         canvas.reset(); editing?.cancel();
         input.value = ""; input.style.height = "auto";
         id = h.id;
         revisions.set(id,b.revision ?? h.updated);
         messages = b.messages;
-        modelSelect.value = b.model;
+        modelSelect.value = nextModel;
         setMode(b.mode);
+        const selectedName = models.find(m=>m.id===modelSelect.value)?.name;
+        showNotice(nextModel !== b.model ? "原内置模型已停用，下一条消息将使用 "+selectedName+"。" :
+          nextModel !== modelSelect.value ? "原模型当前不可用，下一条消息将使用 "+selectedName+"。" : "");
         attachment = null;
         renderAttachment();
         render();
@@ -997,7 +1003,6 @@ async function init() {
     }),
   );
   account();
-  await modelHub.refresh();
   await refreshHistory();
   setMode(mode);
   enable();

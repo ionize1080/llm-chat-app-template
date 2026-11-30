@@ -1,3 +1,9 @@
+// Workers AI retired these built-in routes on November 20, 2026.
+export const retiredModels = new Map([
+  ["@cf/qwen/qwen3-30b-a3b-fp8", "@cf/qwen/qwen3.8-27b"],
+  ["@cf/zai-org/glm-5.3-flash", "@cf/google/gemma-4-26b-a4b-it"],
+  ["@cf/moonshotai/kimi-k2.7-code", "@cf/qwen/qwen3.8-27b"],
+]);
 export const MODELS = [
   {
     id: "@cf/zai-org/glm-4.7-flash",
@@ -17,19 +23,8 @@ export const MODELS = [
     note: "中文创作 · 复杂问题",
     vision: true,
   },
-  {
-    id: "@cf/qwen/qwen3-30b-a3b-fp8",
-    name: "Qwen 3 30B",
-    note: "轻量推理 · 高效对话",
-    vision: false,
-  },
-  {
-    id: "@cf/zai-org/glm-5.3-flash",
-    name: "GLM 5.3 Flash",
-    note: "高级多模态 · 付费",
-    vision: true,
-    paid: true,
-  },
+
+
   {
     id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     name: "DeepSeek V4.1 Flash",
@@ -44,13 +39,7 @@ export const MODELS = [
     vision: false,
     paid: true,
   },
-  {
-    id: "@cf/moonshotai/kimi-k2.7-code",
-    name: "Kimi K2.7 Code",
-    note: "编程与看图 · 付费",
-    vision: true,
-    paid: true,
-  },
+
 ];
 export const REFUSAL =
   "抱歉，我无法就该话题提供帮助。我们可以讨论编程实践、通用文学鉴赏或旅行计划等话题。";

@@ -1,5 +1,5 @@
 import { publicURL } from "./search.mjs";
-import { MODELS } from "./shared.mjs";
+import { MODELS, retiredModels } from "./shared.mjs";
 import { formats } from "./file-format.mjs";
 import { parseRemoteModel } from "./catalog.mjs";
 
@@ -33,7 +33,7 @@ export function historyRecord(body) {
   });
   const model = short(body.model,300);
   return {title:short(body.title,80) || "新对话", messages, mode:body.mode==="image"?"image":"chat",
-    model:MODELS.some(m=>m.id===model) || parseRemoteModel(model) || /^custom:[a-f0-9-]{36}:/.test(model) ? model : MODELS[0].id};
+    model:MODELS.some(m=>m.id===model) || retiredModels.has(model) || parseRemoteModel(model) || /^custom:[a-f0-9-]{36}:/.test(model) ? model : MODELS[0].id};
 }
 
 export async function saveRecord(db,id,record,revision) {

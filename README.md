@@ -4,8 +4,8 @@ A Chinese-first private AI workspace at https://llm.veaix.com, built with Cloudf
 
 ## Features
 
-- Streaming chat: GLM 4.7 Flash, Gemma 4, Qwen 3.8 27B and Qwen 3 30B.
-- Signed-in paid models: GLM 5.3 Flash, DeepSeek V4.1 Flash, GLM 5.3 and Kimi K2.7 Code. The server validates the session and model allowlist; guest requests cannot invoke paid services.
+- Streaming chat includes GLM 4.7 Flash, Gemma 4 and Qwen 3.8 27B. Conversations using retired Workers AI routes display the original answer author and identify the model for the next turn.
+- Signed-in paid models include DeepSeek V4.1 Flash and GLM 5.3. The server validates the session and model allowlist before invoking paid services.
 - Live model discovery from OpenRouter, plus account-authorized official catalogs for OpenAI, Anthropic, Google Gemini, DeepSeek, xAI, Mistral, Groq and Qwen (Singapore). The picker shows searchable model families, connection channels, context lengths, token prices where supplied, access state and refresh time. Catalog entries do not imply available credits or inference permission. Catalogs are cached for five minutes; failed refreshes are marked explicitly. OpenAI/Gemini vision support uses conservative family rules when their directory lacks capability metadata.
 - Signed-in BYOK connections persist across logins. Keys are verified with the provider, encrypted using AES-256-GCM with fresh IVs and account/provider-bound associated data, and saved in D1. The UI receives only a masked suffix. Users can verify, replace or delete connections; failed replacement preserves the prior key. Keys never enter browser storage, chat records or exports.
 - Native provider streaming for OpenAI Responses, Anthropic Messages, Gemini and OpenAI-compatible APIs, with cancellation, bounded responses and sanitized errors. All BYOK requests require a server-validated login, even for models with zero advertised token prices. Only fixed official provider URLs are accepted.

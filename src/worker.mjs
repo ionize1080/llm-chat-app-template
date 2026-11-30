@@ -1,5 +1,6 @@
 import {
   MODELS,
+  retiredModels,
   REFUSAL,
   extractText,
   cleanAnswer,
@@ -189,16 +190,11 @@ function params(model, messages, cn, stream, sources = [], effort, format) {
     if (typeof last.content === "string") last.content += supplement;
     else last.content.push({type:"text",text:supplement});
   }
-  if (model.includes("qwen3-30b")) {
-    const bytes = new TextEncoder().encode(JSON.stringify(p.messages)).length;
-    p.max_tokens = Math.max(1, 32768 - bytes - 64);
-  } else {
-    p.chat_template_kwargs = { enable_thinking: false };
-  }
+  p.chat_template_kwargs = { enable_thinking: false };
   if (model.includes("qwen3.8")) p.reasoning_effort = "low";
   if (MODELS.find((m) => m.id === model)?.paid) {
     delete p.chat_template_kwargs;
-    if (!model.includes("kimi")) p.reasoning_effort = "low";
+    p.reasoning_effort = "low";
   }
   if (model.startsWith("@cf/")) applyEffort(p, {id:model}, effort);
 
@@ -217,6 +213,8 @@ function sseText(text, sources = [], warning) {
 }
 function publicFailure(error) {
   const message = String(error?.message || "");
+  if (/\b5028\b|model (?:is |has been )?(?:deprecated|retired)/i.test(message))
+    return {status:410,message:"这个模型已停止服务，请选择其他模型。"};
   if (/credit|billing|payment|paid plan|\b402\b/i.test(message))
     return {status:402,message:"余额不足或服务尚未开通，请检查服务商额度。"};
   if (/context length|context window|too many tokens|maximum context|prompt is too long/i.test(message))
@@ -236,6 +234,7 @@ async function chat(request, env, ip, user) {
   await rate(env.RATE, ip);
   const b = await readJSON(request);
   const messages = validMessages(b.messages);
+  if (retiredModels.has(b.model)) return json({error:"该内置模型已由 Cloudflare 停用，请刷新页面并选择其他模型。"},410);
   const custom = typeof b.model === "string" && b.model.startsWith("custom:");
   const remoteId = custom || parseRemoteModel(b.model);
   if (remoteId && !user)

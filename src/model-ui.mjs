@@ -26,7 +26,7 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
   const select = $("#model");
   let providers = [], keys = [], catalog = null, scope = "all", keyProvider = "openrouter", keyBusy = false;
   let loading = false, storageAvailable = false, pendingKeys = null, authVersion = 0;
-  let catalogRequest = 0;
+  let catalogRequest = 0, pendingCatalog;
   // The catalog remains accessible from the sidebar in image mode, where the
   // composer model control is hidden. The overlay owns its viewport position.
   document.body.append($("#model-picker"));
@@ -63,6 +63,7 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     $("#model-trigger").setAttribute("aria-expanded", "true");
     position();
     $("#model-search").focus();
+    if (!catalog) void refresh();
   }
   function close(focus = false) {
     $("#model-picker").hidden = true;
@@ -89,7 +90,7 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     $("#search-engine").disabled = !getUser() || !$("#web-search").getAttribute("aria-pressed")?.includes("true");
     $("#model-label").textContent = selected?.name || "选择模型";
     $("#model-trigger").title = selected ? `${selected.name} · ${selected.note || names[modelProvider(selected)] || ""}` : "选择模型";
-    $("#model-count").textContent = String(models.length);
+    $("#model-count").textContent = catalog ? String(models.length) : "";
     $("#model-login").hidden = !!getUser();
     $("#model-keys").hidden = !getUser();
     $("#web-search").title = getUser() ? "允许模型按需联网 · 初次最多 5 条，可补查至 20 条" : "登录后使用联网搜索";
@@ -154,8 +155,12 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     }
     $("#models-refresh").disabled = loading;
   }
-  async function refresh(force = false) {
-    if (loading && !force) return;
+  function refresh(force = false) {
+    if (loading && !force) return pendingCatalog;
+    pendingCatalog = loadCatalog(force);
+    return pendingCatalog;
+  }
+  async function loadCatalog(force) {
     const request = ++catalogRequest;
     loading = true; paintStatus();
     const epoch = authVersion;

@@ -5,6 +5,7 @@ import { timingSafeEqual, pbkdf2Sync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import worker from "../src/worker.mjs";
 import { verifyChallenge, guestExpiry } from "../src/turnstile.mjs";
+import { MODELS, retiredModels } from "../src/shared.mjs";
 import { historyRecord, saveRecord } from "../src/history.mjs";
 import { filesIn, requestedFormat } from "../src/file-format.mjs";
 const origin="https://llm.veaix.com";
@@ -61,6 +62,16 @@ test("login accepts only its own verified action and issues a hashed server-side
   const stored=db.prepare("SELECT hash FROM sessions").get();
   assert(stored);assert.notEqual(stored.hash,token);
   assert.equal(db.prepare("SELECT count(*) AS n FROM login_attempts").get().n,0);
+});
+test("retired built-in routes are never charged and historical model attribution is preserved",async()=>{
+  for (const [id,replacement] of retiredModels) {
+    assert(!MODELS.some(m=>m.id===id));assert(MODELS.some(m=>m.id===replacement && !m.paid));
+    const archived={model:id,messages:[{role:"assistant",model:"Original model",content:"Saved answer"}]};
+    const record=historyRecord(archived);
+    assert.equal(record.model,id);assert.equal(record.messages[0].model,"Original model");
+    const response=await worker.fetch(post("/api/chat",{model:id,search:true,messages:[{role:"user",content:"hello"}]}),{RATE:rate});
+    assert.equal(response.status,410);
+  }
 });
 test("history revisions preserve simultaneous edits and do not recreate a deleted conversation",async t=>{
   const db=new DatabaseSync(":memory:");t.after(()=>db.close());
