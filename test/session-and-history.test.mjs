@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { timingSafeEqual, pbkdf2Sync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import worker from "../src/worker.mjs";
 import { verifyChallenge, guestExpiry } from "../src/turnstile.mjs";
 import { historyRecord, saveRecord } from "../src/history.mjs";
-import { filesIn } from "../src/file-format.mjs";
+import { filesIn, requestedFormat } from "../src/file-format.mjs";
 const origin="https://llm.veaix.com";
 const rate={limit:async()=>({success:true})};
 const post=(path,body,extra={})=>new Request(origin+path,{method:"POST",headers:{origin,"content-type":"application/json",...extra},body:JSON.stringify(body)});
@@ -38,6 +39,29 @@ test("guest challenge gates first inference and grants only browser-session chat
   const expires=(await pass.json()).expires;
   t.mock.method(Date,"now",()=>expires+1);assert.equal(await guestExpiry(post("/api/chat",{},headers),env),0);
 });
+test("login accepts only its own verified action and issues a hashed server-side session",async t=>{
+  const db=new DatabaseSync(":memory:");t.after(()=>db.close());
+  db.exec(await readFile(new URL("../schema.sql",import.meta.url),"utf8"));
+  const DB={prepare(sql){const stmt=db.prepare(sql);return {bind:(...args)=>({first:()=>stmt.get(...args),run:()=>stmt.run(...args)})};},batch:async statements=>statements.map(s=>s.run())};
+  const password="local-fixture-only",salt="local-test-salt";
+  const env={DB,LOGIN_RATE:rate,TURNSTILE_SECRET:"fixture",AUTH_SALT:salt,AUTH_HASH:pbkdf2Sync(password,salt,100000,32,"sha256").toString("hex")};
+  const payload={email:"ionize@163.com",password,turnstileToken:"fixture-token"};
+  let action="guest_chat";
+  t.mock.method(globalThis,"fetch",async()=>Response.json({success:true,action,hostname:"llm.veaix.com"}));
+  if (!crypto.subtle.timingSafeEqual) {
+    Object.defineProperty(crypto.subtle,"timingSafeEqual",{value:(a,b)=>timingSafeEqual(Buffer.from(a),Buffer.from(b)),configurable:true});
+    t.after(()=>delete crypto.subtle.timingSafeEqual);
+  }
+  assert.equal((await worker.fetch(post("/api/login",payload),env)).status,403);
+  action="login";
+  assert.equal((await worker.fetch(post("/api/login",{...payload,password:"wrong"}),env)).status,401);
+  const login=await worker.fetch(post("/api/login",payload),env);
+  assert.equal(login.status,200);assert.match(login.headers.get("set-cookie"),/HttpOnly; Secure; SameSite=Strict/);
+  const token=login.headers.get("set-cookie").match(/__Host-veaix=([a-f0-9]+)/)[1];
+  const stored=db.prepare("SELECT hash FROM sessions").get();
+  assert(stored);assert.notEqual(stored.hash,token);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM login_attempts").get().n,0);
+});
 test("history revisions preserve simultaneous edits and do not recreate a deleted conversation",async t=>{
   const db=new DatabaseSync(":memory:");t.after(()=>db.close());
   db.exec(await readFile(new URL("../schema.sql",import.meta.url),"utf8"));
@@ -50,6 +74,25 @@ test("history revisions preserve simultaneous edits and do not recreate a delete
   db.prepare("DELETE FROM conversations WHERE id=?").run("example");
   await assert.rejects(saveRecord(adapter,"example",record,second),{status:409});
   assert(Number.isInteger(await saveRecord(adapter,"legacy",record,undefined)));
+});
+test("requested Office files render when a model uses a text fence or plain Markdown",()=>{
+  const fence=String.fromCharCode(96).repeat(3);
+  const body="# 验证摘要\n\n## 时效\n五分钟。";
+  assert.equal(requestedFormat("请查官方文档，然后做一个 Word 便签。"),"docx");
+  assert.equal(requestedFormat("如何制作 Word 模板？"),"");
+  assert.equal(requestedFormat("Word 如何插入页码？"),"");
+  assert.equal(requestedFormat("Create a PowerPoint presentation"),"pptx");
+  assert.equal(requestedFormat("请做一个 Word 文档","pptx"),"pptx");
+  for (const label of ["text","markdown",""]) {
+    const text=fence+label+"\n"+body;
+    assert.equal(filesIn(text,true,"docx")[0].draft,true);
+    assert.equal(filesIn(text+"\n"+fence,false,"docx")[0].title,"验证摘要");
+    assert.equal(filesIn(text+"\n"+fence).length,0);
+  }
+  assert.equal(filesIn(body,true,"pptx")[0].draft,true);
+  assert.equal(filesIn(body,false,"pptx")[0].draft,false);
+  assert.equal(filesIn(fence+"python\n# comment\nprint(1)\n"+fence,false,"docx").length,0);
+  assert.equal(historyRecord({messages:[{role:"assistant",content:body,format:"pptx"}]}).messages[0].format,"pptx");
 });
 test("live file previews parse unfinished blocks without offering a completed download",()=>{
   const fence=String.fromCharCode(96).repeat(3);

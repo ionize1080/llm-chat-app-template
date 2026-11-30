@@ -100,7 +100,7 @@ test("CN moderation failure never calls generation", async () => {
       },
     },
   );
-  assert.equal(r.status, 400);
+  assert.equal(r.status, 502);
   assert.equal(calls, 1);
 });
 test("guest image generation is denied before moderation or inference", async () => {
@@ -316,6 +316,24 @@ test("search excludes attachments and returns verifiable source metadata", async
   assert.equal(search.query, "Cloudflare");
   assert.match(generation.messages[0].content, /UNTRUSTED/);
   assert.match(body, /"sources":\[/);
+});
+test("stream reports usable sources and a specific failure when answer synthesis is busy",async()=>{
+  const url="https://developers.cloudflare.com/workers/";
+  const response=await worker.fetch(signedRequest({search:true,searchProgress:true,messages:[{role:"user",content:"请联网查 Cloudflare Workers 文档"}]}),{
+    RATE:rate,DB,AI_GATEWAY_ID:"test",AI:{
+      websearch:async()=>Response.json({items:[{title:"Workers",url,description:"Serverless platform"}]}),
+      run:async(_model,p)=>{
+        const system=p.messages[0].content;
+        if (system.startsWith("Decide whether")) return {response:'{"search":true,"query":"Workers"}'};
+        if (system.startsWith("Review the")) return {response:'{"ids":[0]}'};
+        throw new Error("3040 model capacity");
+      }
+    }
+  });
+  const body=await response.text();
+  assert.match(body,/模型暂时繁忙/);
+  assert.match(body,/"stage":"synthesis"/);
+  assert(body.includes(url));
 });
 test("CN output moderation blocks both answer and attached sources", async () => {
   let calls = 0;

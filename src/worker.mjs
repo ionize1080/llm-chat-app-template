@@ -215,6 +215,23 @@ function sseText(text, sources = [], warning) {
     },
   );
 }
+function publicFailure(error) {
+  const message = String(error?.message || "");
+  if (/credit|billing|payment|paid plan|\b402\b/i.test(message))
+    return {status:402,message:"余额不足或服务尚未开通，请检查服务商额度。"};
+  if (/context length|context window|too many tokens|maximum context|prompt is too long/i.test(message))
+    return {status:400,message:"本轮内容超出模型上下文，请缩短对话或切换长上下文模型。"};
+  if (/capacity|3040|busy|\b503\b/i.test(message))
+    return {status:503,message:"模型暂时繁忙，请稍后重试或切换模型。"};
+  if (/quota|neurons|daily limit|rate limit|10000/i.test(message))
+    return {status:429,message:"已达到服务商额度或请求频率上限，请稍后再试。"};
+  const status = Number(error?.status);
+  if (Number.isInteger(status) && status >= 400 && status <= 599)
+    return {status,message};
+  if (/^(?:需要 JSON|请求|消息|对话|图片|格式|生成|模型|内容|缺少|历史记录)/.test(message))
+    return {status:400,message};
+  return {status:502,message:"上游服务暂时不可用，请重试或切换模型。"};
+}
 async function chat(request, env, ip, user) {
   await rate(env.RATE, ip);
   const b = await readJSON(request);
@@ -241,15 +258,21 @@ async function chat(request, env, ip, user) {
   const writer = writable.getWriter();
   const event = data => writer.write(encoder.encode("data: " + JSON.stringify(data) + "\n\n"));
   const pump = async () => {
+    let stage = "plan";
     try {
-      await event({activity:{stage:"plan"}});
-      const result = await answer(activity => event({activity}));
-      if (!result.ok) throw new Error((await result.json()).error);
+      await event({activity:{stage}});
+      const result = await answer(activity => {
+        stage = activity.stage;
+        return event({activity});
+      });
+      if (!result.ok) throw Object.assign(new Error((await result.json()).error),{status:result.status});
       writer.releaseLock();
       await result.body.pipeTo(writable);
     } catch (e) {
       if (writable.locked) {
-        try { await event({error:e.status ? e.message : "请求未完成，请稍后重试。"}); await writer.close(); } catch {}
+        const failure = publicFailure(e);
+        console.error({event:"chat_stream_failed",stage,status:failure.status,providerCode:Number(e.code)||undefined});
+        try { await event({error:failure.message}); await writer.close(); } catch {}
       }
     }
   };
@@ -270,7 +293,9 @@ async function answerChat(request, env, b, model, remote, messages, cn, progress
       return sseText(cn ? "未找到符合当前地区规则的相关来源，请换个关键词再试。" :
         "这次搜索未找到能支持回答的来源。可以缩小问题范围或指定网站再试。");
     if (cn && sources.length && !(await moderate(env,[{role:"user",content:JSON.stringify(sources)}]))) return sseText(REFUSAL);
-    await progress({stage:result.searched ? "synthesis" : "direct",count:sources.length});
+    const activity = {stage:result.searched ? "synthesis" : "direct",count:sources.length};
+    if (!cn && sources.length) activity.sources = sources.map(({title,url,engine}) => ({title,url,engine}));
+    await progress(activity);
   }
   request.signal.throwIfAborted();
   const affinity = typeof b.conversationId === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(b.conversationId) ? b.conversationId : undefined;
@@ -531,34 +556,8 @@ export default {
           code: e.status || 500,
         }),
       );
-      const msg = String(e.message || "");
-      if (/credit|billing|payment|paid plan|402/i.test(msg))
-        return json(
-          {
-            error: "付费余额不足或服务尚未开通，请切换普通模型并关闭联网搜索。",
-          },
-          402,
-        );
-      if (/quota|neurons|daily|limit|10000/i.test(msg))
-        return json(
-          {
-            error:
-              "免费额度已用尽或请求过于频繁。每日额度在北京时间 08:00 重置，请稍后重试。",
-          },
-          429,
-        );
-      if (/capacity|3040|busy|503/i.test(msg))
-        return json({ error: "模型暂时繁忙，请稍后重试或切换模型。" }, 503);
-      return json(
-        {
-          error: e.status
-            ? msg
-            : /请求|消息|对话|图片|格式|生成|模型|内容|JSON/.test(msg)
-              ? msg
-              : "服务暂时不可用，请稍后重试。",
-        },
-        e.status || 400,
-      );
+      const failure = publicFailure(e);
+      return json({error:failure.message},failure.status);
     }
   },
 };

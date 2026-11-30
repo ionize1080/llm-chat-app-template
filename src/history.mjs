@@ -1,5 +1,6 @@
 import { publicURL } from "./search.mjs";
 import { MODELS } from "./shared.mjs";
+import { formats } from "./file-format.mjs";
 import { parseRemoteModel } from "./catalog.mjs";
 
 const uploaded = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -16,6 +17,7 @@ export function historyRecord(body) {
       if (typeof m.image === "string" && uploaded.test(m.image)) message.image = m.image;
     } else {
       if (m.model) message.model = short(m.model,256);
+      if (formats.includes(m.format)) message.format = m.format;
       if (m.error) message.error = short(m.error,600);
       if (m.search === true) {
         message.search = true;

@@ -1,4 +1,4 @@
-import { filesIn } from "./file-format.mjs";
+import { filesIn, requestedFormat } from "./file-format.mjs";
 import { artifactCard, createCanvas } from "./artifacts.mjs";
 import { icon } from "./icons.mjs";
 import { challenge } from "./challenge-ui.mjs";
@@ -293,7 +293,9 @@ function render(streaming = false) {
         "</span>";
     } else {
       const content = cleanAnswer(visibleContent[index]);
-      const files = filesIn(content, busy && index === messages.length-1 || !!m.error);
+      const prompt = messages[index-1];
+      const expected = m.format || (prompt?.role === "user" ? requestedFormat(promptText(prompt)) : "");
+      const files = filesIn(content, busy && index === messages.length-1 || !!m.error, expected);
       let prose = content;
       for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
       const parsed = parseMathMarkdown(prose);
@@ -546,7 +548,7 @@ async function generate(retry = false) {
     try { await verifyGuest(); } catch(e) { showNotice(e.message); return; }
   }
   editing?.cancel();
-  if (retry && messages.at(-1)?.role === "assistant") messages.pop();
+  const priorFormat = retry && messages.at(-1)?.role === "assistant" ? messages.pop().format : "";
   showNotice();
   if (!retry) {
     let content = text || "请总结这份文件的内容。";
@@ -574,6 +576,7 @@ async function generate(retry = false) {
     content: "",
     model: mode === "image" ? "FLUX.1 Schnell" : selected.name,
     search: mode === "chat" && useSearch,
+    format: mode === "chat" ? requestedFormat(promptText(messages.at(-1)), $("#file-format").value || priorFormat) : "",
   };
   messages.push(response);
   busy = true;
@@ -613,7 +616,7 @@ async function generate(retry = false) {
           conversationId: id,
           searchEngine: $("#search-engine").value,
           effort: $("#effort").value,
-          format: $("#file-format").value,
+          format: response.format,
           messages: context.map((m) => ({
             role: m.role,
             content: m.content,
@@ -650,6 +653,7 @@ async function generate(retry = false) {
           );
         if (obj.activity) {
           const {stage,round,count}=obj.activity;
+          if (Array.isArray(obj.activity.sources)) response.sources = obj.activity.sources;
           if (stage!=="plan") response.searched=stage!=="direct";
           response.activity=stage==="search" ? (round===1?"正在联网搜索…":"正在补充搜索 · 第 "+round+" 轮…") :
             stage==="synthesis" ? "正在整理 "+count+" 个来源…" : stage==="direct" ? "无需联网，正在回答…" : "正在判断是否需要联网…";

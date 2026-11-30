@@ -3,13 +3,22 @@ export function fileInstructions(format) {
   const guide = "\nIn a continuation, start with a complete standalone LaTeX expression if the previous message ended inside one. Close each math delimiter within the same reply. When asked to create a downloadable file, output a complete fenced block, with its type as the fence language. Use veaix-pptx for a presentation, veaix-docx for a Word document, and html for a self-contained web page. For PPT use Markdown: start with # Deck title and use ## Slide title for each slide, with up to five concise bullet points per slide. For Word use # title, ## section headings, paragraphs and bullet lists. For HTML use a complete standalone HTML document with inline styles. Keep all content inside the fence and close it. Cite search sources using their supplied exact URLs inside the file.";
   return guide + (formats.includes(format) ? "\nThe user selected "+format+" as the required deliverable for this turn. Produce that file now." : "");
 }
-export function filesIn(text, includeDraft = false) {
+export function requestedFormat(prompt, choice) {
+  if (formats.includes(choice)) return choice;
+  const text = String(prompt || "").slice(0,3000);
+  const intent = /(?:生成|制作|导出|输出|做成|写(?:一[个份篇页])?|做(?:一[个份页])?|创建|整理成|create|generate|export|make|write)\s*(?:[^，。！？\n.!?]{0,45}?)\b(word|docx|pptx?|powerpoint|html)\b/i.exec(text);
+  if (!intent || /(?:如何|怎样|怎么|how (?:can|do|to))[^，。！？\n.!?]{0,36}$/i.test(text.slice(0,intent.index))) return "";
+  return ({word:"docx",docx:"docx",ppt:"pptx",pptx:"pptx",powerpoint:"pptx",html:"html"})[intent[1].toLowerCase()];
+}
+export function filesIn(text, includeDraft = false, expected = "") {
   const files = [];
   const fences = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$/gm;
-  let open;
+  let open, hasFence = false;
+  const office = expected === "docx" || expected === "pptx";
   function add(end, contentEnd, draft) {
-    if (!formats.includes(open.format)) return;
     const content = text.slice(open.body,contentEnd).trim();
+    if (!open.format && office && /^(?:text|plaintext|markdown|md)?$/.test(open.label) && /^#\s+\S/.test(content)) open.format = expected;
+    if (!formats.includes(open.format)) return;
     if (!content || (open.format === "html" && !/<(?:!doctype\s+html|html)\b/i.test(content))) return;
     const title = (open.format === "html" ? content.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] : content.match(/^#\s+(.+)/m)?.[1]) ||
       ({pptx:"演示文稿",docx:"文档",html:"网页"})[open.format];
@@ -18,13 +27,18 @@ export function filesIn(text, includeDraft = false) {
   for (const match of text.matchAll(fences)) {
     const marker = match[1], label = match[2].trim().toLowerCase(), end = match.index + match[0].length;
     if (!open) {
-      const format = {"veaix-pptx":"pptx","veaix-docx":"docx",html:"html"}[label];
-      open = {marker,format,start:match.index,body:end+1};
+      hasFence = true;
+      const format = {"veaix-pptx":"pptx","veaix-docx":"docx",pptx:"pptx",docx:"docx",html:"html"}[label];
+      open = {marker,label,format,start:match.index,body:end+1};
     } else if (!label && marker[0] === open.marker[0] && marker.length >= open.marker.length) {
       add(end,match.index,false);
       open = null;
     }
   }
   if (open && includeDraft) add(text.length,text.length,true);
+  if (office && !hasFence && /^#\s+\S/.test(text.trimStart())) {
+    open = {format:expected,start:0,body:0};
+    add(text.length,text.length,includeDraft);
+  }
   return files;
 }
