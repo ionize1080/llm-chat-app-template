@@ -17,7 +17,8 @@ test("guest challenge gates first inference and grants only browser-session chat
   let checks=0;
   t.mock.method(globalThis,"fetch",(url,init)=>{
     assert.equal(url,"https://challenges.cloudflare.com/turnstile/v0/siteverify");checks++;
-    assert.equal(init.body.get("secret"),env.TURNSTILE_SECRET);
+    assert.equal(init.redirect,"manual");
+    assert.equal(JSON.parse(init.body).secret,env.TURNSTILE_SECRET);
     return Response.json(verified);
   });
   const pass=await worker.fetch(post("/api/guest/verify",{turnstileToken:"test-proof"}),env);

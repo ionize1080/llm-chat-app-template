@@ -11,12 +11,17 @@ export async function verifyChallenge(request,env,token,action) {
   let result;
   try {
     const response=await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",{
-      method:"POST",body:new URLSearchParams(data),signal:AbortSignal.timeout(10000),redirect:"error"
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),
+      signal:AbortSignal.timeout(10000),redirect:"manual"
     });
-    if (!response.ok) throw new Error();
     result=await response.json();
+    if (!response.ok && !Array.isArray(result?.["error-codes"])) throw new Error();
   } catch { throw issue("无法连接验证服务，请重试。",503); }
-  if (!result.success || result.hostname!==new URL(request.url).hostname || result.action!==action)
+  if (result?.["error-codes"]?.some(code=>["missing-input-secret","invalid-input-secret","internal-error"].includes(code))) {
+    console.error({event:"turnstile_configuration_or_service_error"});
+    throw issue("站点验证配置或验证服务暂不可用。",503);
+  }
+  if (!result?.success || result.hostname!==new URL(request.url).hostname || result.action!==action)
     throw issue("验证已失效，请重新验证。",403);
 }
 async function guestMac(env) {
