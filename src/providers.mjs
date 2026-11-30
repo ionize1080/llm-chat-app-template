@@ -1,4 +1,5 @@
 import { applyEffort } from "./effort.mjs";
+import { lookupTools, lookupFromMessage, lookupStreamReader } from "./search-tool.mjs";
 // Custom endpoint and key are resolved together from the authenticated connection.
 export const PROVIDERS = Object.freeze([
   { id: "openrouter", name: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", help: "https://openrouter.ai/settings/keys" },
@@ -23,7 +24,7 @@ function headersFor(provider, key) {
   if (key !== undefined && (typeof key !== "string" || !key.trim() || /[\r\n\x00-\x1f\x7f]/.test(key) || key.length > 4096))
     throw issue("API Key 格式不正确。", 400);
   if (!key && provider !== "openrouter") throw issue("请先配置此服务商的 API Key。", 400);
-  const headers = { Accept: "application/json", "Content-Type": "application/json" };
+  const headers = { accept: "application/json", "Content-Type": "application/json" };
   if (provider === "anthropic") {
     headers["anthropic-version"] = "2026-10-21";
     headers["x-api-key"] = key;
@@ -59,12 +60,14 @@ async function fetchSafe(url, options, inspectRejection) {
   try { response = await fetch(url, { ...options, redirect: "manual" }); }
   catch { throw issue(options.signal?.aborted ? "服务商请求已取消或超时，请重试。" : "无法连接服务商，请稍后重试。", 503); }
   if (!response.ok) {
-    if (inspectRejection && [400,402].includes(response.status)) {
-      // Only retry a rejected request when the router gives a numeric budget.
+    if (inspectRejection && [400,402,404,422].includes(response.status)) {
+      // Retry only explicit capability rejections or a router's numeric budget.
       // Upstream error text is never logged or forwarded to the client.
       let message = "";
       try { message = (await boundedJSON(response, 48000)).error?.message || ""; } catch {}
       const error = upstreamError(response.status);
+      error.toolsUnsupported = [400,404,422].includes(response.status) &&
+        /(?:tools?|function[-_ ]?calling).{0,75}(?:not supported|unsupported|not available|not allowed|not permitted|unknown parameter)|(?:does not support|unsupported|no endpoints? found that support|unknown (?:parameter|field))[^.\n]{0,65}\b(?:tools?|function[-_ ]?calling)\b/i.test(String(message));
       const affordable = String(message).match(/can only afford\s+([\d,]+)/i);
       const length = String(message).match(/maximum context length is\s+([\d,]+)\s+tokens/i);
       const prompt = String(message).match(/([\d,]+)\s+(?:tokens?\s+)?in (?:your |the )?(?:prompt|messages)/i);
@@ -165,6 +168,7 @@ function modelCard(provider, raw) {
     // Remote routes always require a signed-in account and its own provider key.
     vision, paid: true, requiresLogin: true,
     supportsReasoning: raw.supported_parameters?.includes("reasoning") === true || raw.supported_parameters?.includes("reasoning_effort") === true,
+    ...(provider === "openrouter" && Array.isArray(raw.supported_parameters) ? {supportsTools:raw.supported_parameters.includes("tools")} : {}),
     contextLength: positive(context), maxOutputTokens: positive(maxOutput),
     pricing: input === null && output === null ? null : { input, output, currency: "USD", unit: "1M tokens" },
     created: finite(raw.created) || (raw.created_at ? Date.parse(raw.created_at) / 1000 : null),
@@ -334,8 +338,10 @@ function logPromptUsage(data,scope,type) {
   scope.usageLogged=true;
   console.info({event:"prompt_cache_usage",protocol:type,model:scope.model,inputTokens:input,cachedTokens:cached});
 }
-function normalizedStream(body, type, scope) {
+function normalizedStream(body, type, scope, lookupEnabled) {
   let upstreamReader, heartbeat, finished = false, anyText = false, terminal = false, limited = false, lastProgress = 0;
+  const readLookup = lookupEnabled ? lookupStreamReader(type) : null;
+  let requested = false;
   const started = Date.now(), firstTextDeadline = started + 480000;
   // Long reasoning turns can send only transport heartbeats before the first
   // visible word. Keep a bounded first-text deadline even if pings continue.
@@ -360,7 +366,7 @@ function normalizedStream(body, type, scope) {
           if (finished) return;
           if (done || value === "[DONE]") {
             finished = true; clearInterval(heartbeat);
-            if (!anyText) controller.enqueue(packet({ error: limited ? "模型在输出正文前已用完输出额度。可调低思考等级或调整网关输出上限后重试。" : "模型未返回文本，请重试或切换模型。" }));
+            if (!anyText && !requested) controller.enqueue(packet({ error: limited ? "模型在输出正文前已用完输出额度。可调低思考等级或调整网关输出上限后重试。" : "模型未返回文本，请重试或切换模型。" }));
             else if (done && !terminal) controller.enqueue(packet({ error: "服务商连接提前结束，回答可能不完整。请重试。" }));
             controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
             scope.cleanup(); await iterator.return(); return;
@@ -377,6 +383,12 @@ function normalizedStream(body, type, scope) {
           if (text) {
             if (!anyText) { anyText=true;clearInterval(heartbeat);touch(); }
             controller.enqueue(packet({ response: text }));
+          }
+          const lookup = readLookup?.(data);
+          if (lookup) {
+            requested = terminal = true;
+            clearInterval(heartbeat);
+            controller.enqueue(packet({lookup})); return;
           }
           if (isTruncated(data, type)) {
             limited = true;
@@ -400,13 +412,14 @@ function normalizedStream(body, type, scope) {
     async cancel() { finished = true; clearInterval(heartbeat); scope.cancel(); scope.cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {}); },
   });
 }
-export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity } = {}) {
+export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity, allowLookup = false } = {}) {
   providerInfo(model.provider);
   if (typeof key !== "string" || !key) throw issue("请先配置此服务商的 API Key。", 400);
   if (typeof model.sourceModel !== "string" || /[\x00-\x1f?#\\]/.test(model.sourceModel) || model.sourceModel.includes("..")) throw issue("模型标识无效。", 400);
   const headers = headersFor(model.provider, key);
   if (stream) { headers.accept="text/event-stream"; headers["accept-encoding"]="identity"; }
   const { endpoint, type, body } = payloadFor(model, messages, stream);
+  if (allowLookup && model.supportsTools !== false) body.tools = lookupTools(type);
   if (model.customEndpoint && type === "anthropic") headers["anthropic-version"] = "2023-06-01";
   if (!model.customEndpoint && messages.length >= 3 &&
       (type === "anthropic" || (model.provider === "openrouter" && model.sourceModel.startsWith("anthropic/claude-")))) {
@@ -420,21 +433,25 @@ export async function runProvider(model, key, messages, { stream = true, signal,
   try {
     const send = inspect => fetchSafe(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: scope.signal }, inspect);
     let response;
-    try { response = await send(model.provider === "openrouter"); }
-    catch (error) {
-      if (!error.outputLimit || (scope.cap && error.outputLimit >= scope.cap)) throw error;
-      body.max_tokens = error.outputLimit;
-      scope.cap = error.outputLimit;
-      response = await send(false);
+    let budgetAdjusted = false;
+    for (;;) {
+      try { response = await send(!!body.tools || model.provider === "openrouter"); break; }
+      catch (error) {
+        if (body.tools && error.toolsUnsupported) { delete body.tools; continue; }
+        if (model.provider !== "openrouter" || budgetAdjusted || !error.outputLimit || (scope.cap && error.outputLimit >= scope.cap)) throw error;
+        scope.cap = body.max_tokens = error.outputLimit;
+        budgetAdjusted = true;
+      }
     }
     if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
-      return new Response(normalizedStream(response.body, type, scope), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+      return new Response(normalizedStream(response.body, type, scope, !!body.tools), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
     }
     const data = await boundedJSON(response, 16000000);
     logPromptUsage(data,scope,type);
     const text = parsedText(data, type, false);
-    if (!text) throw issue("模型未返回文本，请重试或切换模型。", 502);
-    const result = { response: text, ...(isTruncated(data, type) ? { truncated:true,warning:"回答已达到本次输出长度上限，可继续追问。" } : {}) };
+    const lookup = body.tools && lookupFromMessage(data,type);
+    if (!text && !lookup) throw issue("模型未返回文本，请重试或切换模型。", 502);
+    const result = { response: text, ...(lookup ? {lookup} : {}), ...(isTruncated(data, type) ? { truncated:true,warning:"回答已达到本次输出长度上限，可继续追问。" } : {}) };
     scope.cleanup();
     return stream ? new Response(`data: ${JSON.stringify(result)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } }) : result;
   } catch (e) {

@@ -304,7 +304,12 @@ async function chat(request, env, ip, user) {
         await emit({response:"这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"});
       } else {
         await streamSearchTurn({emit,signal,canLookup:() => budget.batches > 0 && sources.length < maxSearchResults,
-          lookup:gather,runModel:(guide,draft) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,guide,draft)});
+          lookup:async terms => {
+            const found = await gather(terms);
+            if (!found && !sources.length) throw Object.assign(new Error("这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"),{status:422});
+            return found;
+          },
+          runModel:(guide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,guide,draft,allowLookup)});
       }
       await writer.write(encoder.encode("data: [DONE]\n\n"));
     } catch (e) {
@@ -315,7 +320,7 @@ async function chat(request, env, ip, user) {
   return new Response(readable,{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
 }
 
-async function modelAnswer(request, env, b, model, remote, messages, cn, sources, guide, draft) {
+async function modelAnswer(request, env, b, model, remote, messages, cn, sources, guide, draft, allowLookup = false) {
   request.signal.throwIfAborted();
   const affinity = typeof b.conversationId === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(b.conversationId) ? b.conversationId : undefined;
   const options = {
@@ -345,7 +350,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   }
   const stream = remote ? await runProvider(
     model, remote.key, params(model.id, messages, false, true, sources, undefined, b.format, guide, draft).messages,
-    { stream: true, signal: request.signal, effort: b.effort, affinity },
+    { stream: true, signal: request.signal, effort: b.effort, affinity, allowLookup },
   ) : await env.AI.run(
     model.id,
     params(model.id, messages, false, true, sources, b.effort, b.format, guide, draft),

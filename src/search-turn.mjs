@@ -1,8 +1,8 @@
 import { sseEvents } from "./providers.mjs";
 import { extractText, cleanAnswer } from "./shared.mjs";
 
-// The same in-band tool works on text, vision and custom gateways, including
-// models without a native function-calling schema. Its marker is per request.
+// Models can call the native tool or use a per-request marker on text-only
+// gateways. Both paths share the same evidence, budget and user-visible stream.
 export async function streamSearchTurn({runModel, lookup, canLookup, emit, signal}) {
   const marker = "[[web_" + crypto.randomUUID().slice(0,8) + ":";
   const seen = new Set();
@@ -11,9 +11,9 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
     signal.throwIfAborted();
     const allowed = !finishOnly && seen.size < 3 && canLookup();
     const guide = allowed
-      ? "You may consult web search at any point while answering, including after drafting text or reviewing earlier results. When verification would help, output the literal " + marker + "PUBLIC SEARCH TERMS]] then stop and wait for evidence. Replace PUBLIC SEARCH TERMS with one concise query. Do not put private data, uploads or conversation transcripts in a query. Do not announce this mechanism. For stable tasks simply answer."
+      ? "You can call web_lookup at any point while answering, including after writing part of the answer. For a request to verify information, cite an official page, or establish changing facts such as current opening hours, get web evidence before making the claim. Use already supplied evidence where it answers the question. A URL from memory is not verification. Prefer the web_lookup tool if available. If the gateway offers no native tool, output the literal " + marker + "PUBLIC SEARCH TERMS]] and wait. Use one concise public query, never private data, uploads or transcripts. Do not announce this mechanism. For ordinary writing, code review, and other stable tasks answer directly."
       : "Finish the answer from the available evidence. Be clear about any facts that could not be verified.";
-    const response = await runModel(guide, cleanAnswer(draft));
+    const response = await runModel(guide, cleanAnswer(draft), allowed);
     let pending = "", request = "", collecting = false, ended = false;
     const write = async text => { if (text) { draft += text; await emit({response:text}); } };
     for await (const packet of sseEvents(response.body)) {
@@ -25,6 +25,10 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
       if (data.warning) await emit({warning:data.warning,truncated:data.truncated});
       if (data.activity?.stage === "model" || data.activity?.stage === "waiting") await emit({activity:data.activity});
       pending += extractText(data);
+      if (typeof data.lookup === "string" && allowed && !collecting) {
+        await write(pending); pending = "";
+        collecting = true; request = data.lookup.trim(); break;
+      }
       if (!collecting) {
         const start = pending.indexOf(marker);
         if (start >= 0) {

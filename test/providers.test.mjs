@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PROVIDERS, discoverModels, runProvider } from "../src/providers.mjs";
+import { streamSearchTurn } from "../src/search-turn.mjs";
 
 const response = (value, status = 200) => Response.json(value, { status });
 function mockFetch(t, fn) { t.mock.method(globalThis, "fetch", fn); }
@@ -256,4 +257,74 @@ test("the first visible word may arrive after two minutes, while an unresponsive
   const silent=await runProvider(model("anthropic","claude-fable-5-2"),"fixture",messages);
   const timeout=silent.text();t.mock.timers.tick(481000);assert(signal.aborted);
   assert((await timeout).includes("长时间未返回"));
+});
+
+test("a live Anthropic tool call follows visible text, assembles split arguments and resumes with evidence",async t=>{
+  let passes=0, lookedUp=false;
+  const emitted=[];
+  mockFetch(t,async(_url,init)=>{
+    const payload=JSON.parse(init.body);
+    assert.equal(payload.tools[0].name,"web_lookup");
+    assert.deepEqual(payload.tools[0].input_schema.required,["query"]);
+    const events=++passes===1 ? [
+      {type:"content_block_delta",index:0,delta:{type:"text_delta",text:"先确认。"}},
+      {type:"content_block_start",index:1,content_block:{type:"tool_use",id:"private-upstream-id",name:"web_lookup",input:{}}},
+      {type:"content_block_delta",index:1,delta:{type:"input_json_delta",partial_json:'{"query":"NLB '}},
+      {type:"content_block_delta",index:1,delta:{type:"input_json_delta",partial_json:'hours"}'}},
+      {type:"content_block_stop",index:1},
+      {type:"message_delta",delta:{stop_reason:"tool_use"}}
+    ] : [
+      {type:"content_block_delta",index:0,delta:{type:"text_delta",text:"有官方来源。"}},
+      {type:"message_stop"}
+    ];
+    return chunks(events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join(""));
+  });
+  await streamSearchTurn({signal:new AbortController().signal,canLookup:()=>true,
+    runModel:(_guide,draft,allowLookup)=>{
+      if(passes===1) assert(lookedUp && draft==="先确认。");
+      return runProvider(model("anthropic"),"test-only",messages,{allowLookup});
+    },
+    lookup:async query=>{
+      assert.equal(query,"NLB hours");assert.equal(emitted.filter(p=>p.response).map(p=>p.response).join(""),"先确认。");
+      lookedUp=true;return true;
+    },emit:p=>emitted.push(p)});
+  assert.equal(passes,2);assert.equal(emitted.filter(p=>p.response).map(p=>p.response).join(""),"先确认。有官方来源。");
+  assert.doesNotMatch(JSON.stringify(emitted),/private-upstream-id|lookup|NLB hours|error/);
+});
+
+test("Responses, compatible chat and Gemini tool-only streams normalize to a single public query",async t=>{
+  const cases=[
+    [model("openai","gpt-5"),[{type:"response.output_item.done",item:{type:"function_call",name:"web_lookup",arguments:'{"query":"hours"}'}}]],
+    [model("deepseek"),[{choices:[{delta:{tool_calls:[{index:0,function:{name:"web_lookup",arguments:'{"query":'}}]}}]},
+      {choices:[{delta:{tool_calls:[{index:0,function:{arguments:'"hours"}'}}]},finish_reason:"tool_calls"}]}]],
+    [model("google"),[{candidates:[{content:{parts:[{functionCall:{name:"web_lookup",args:{query:"hours"}}}]},finishReason:"STOP"}]}]]
+  ];
+  let events;
+  mockFetch(t,async(_url,init)=>{
+    assert(JSON.stringify(JSON.parse(init.body).tools).includes("web_lookup"));
+    return chunks(events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join(""));
+  });
+  for(const [provider,frames] of cases) {
+    events=frames;
+    const result=await (await runProvider(provider,"fixture",messages,{allowLookup:true})).text();
+    assert.match(result,/"lookup":"hours"/);assert.match(result,/\[DONE\]/);assert.doesNotMatch(result,/"error"/);
+  }
+});
+
+test("a gateway can return a tool in JSON or explicitly reject tools and fall back without replaying failures",async t=>{
+  const replies=[
+    response({content:[{type:"tool_use",name:"web_lookup",input:{query:"hours"}}]}),
+    response({error:{message:"This model does not support tools"}},400),
+    response({content:[{type:"text",text:"Portable fallback"}]}),
+    response({error:{message:"An unrelated upstream error"}},400),
+    response({content:[{type:"tool_use",name:"web_lookup",input:{query:"disabled"}}]})
+  ];
+  const configured=[];
+  mockFetch(t,async(_url,init)=>{configured.push(!!JSON.parse(init.body).tools);return replies.shift();});
+  const run=allowLookup=>runProvider(model("anthropic"),"fixture",messages,{allowLookup});
+  assert.match(await (await run(true)).text(),/"lookup":"hours"/);
+  assert.match(await (await run(true)).text(),/Portable fallback/);
+  await assert.rejects(run(true));
+  await assert.rejects(run(false));
+  assert.deepEqual(configured,[true,true,false,true,false]);
 });
