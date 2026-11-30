@@ -297,7 +297,8 @@ function render() {
         const title = document.createElement("strong"),
           host = document.createElement("small");
         title.textContent = `${i + 1}. ${String(source.title).slice(0, 180)}`;
-        host.textContent = new URL(url).hostname;
+        const engine = { exa: "Exa", linkup: "Linkup", ceramic: "Ceramic" }[source.engine];
+        host.textContent = [new URL(url).hostname, engine].filter(Boolean).join(" · ");
         link.append(title, host);
         sources.append(link);
       }
