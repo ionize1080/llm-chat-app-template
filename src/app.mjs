@@ -1,6 +1,8 @@
 import { filesIn, requestedFormat } from "./file-format.mjs";
 import { artifactCard, createCanvas } from "./artifacts.mjs";
 import { icon } from "./icons.mjs";
+import { confirmRemoval, initGenerationOptions } from "./controls.mjs";
+import { decorateCode, initCodeActions } from "./code-output.mjs";
 import { challenge } from "./challenge-ui.mjs";
 import { initModelHub } from "./model-ui.mjs";
 import DOMPurify from "dompurify";
@@ -21,6 +23,8 @@ let user = null,
 let useSearch = false;
 let modelHub, sitekey, guestExpires=0, verifying=false, discoveringSession=true;
 const canvas = createCanvas(toast);
+const closeOptions = initGenerationOptions();
+initCodeActions(toast);
 let editing = null;
 const revisions = new Map();
 let pendingSave = Promise.resolve();
@@ -111,7 +115,8 @@ function enable() {
   modelSelect.disabled = busy;
   $("#model-trigger").disabled = busy;
   $("#web-search").disabled = busy;
-  $("#generation-options").inert = busy;
+  $("#generation-options").disabled = busy;
+  if (busy) closeOptions();
   $("#browse-models").disabled = busy;
   $("#keys-open").disabled = busy;
   document
@@ -144,6 +149,7 @@ function setMode(next) {
   $(".tool-divider").hidden = mode === "image";
   $("#web-search").hidden = mode === "image";
   $("#generation-options").hidden = mode === "image";
+  closeOptions();
   closePicker();
   paintModel();
   input.placeholder =
@@ -191,8 +197,8 @@ function setMode(next) {
   $("#document-card").hidden = mode === "image";
   $("#welcome .welcome-note").textContent =
     mode === "image"
-      ? "↳ 登录后可以生成图片并下载。"
-      : "↳ 可以聊文字，也可以带上一张图片或一份文件。";
+      ? "登录后可以生成图片并下载。"
+      : "可以聊文字，也可以带上一张图片或一份文件。";
   enable();
 }
 function reset(next = mode) {
@@ -228,7 +234,7 @@ function renderAttachment() {
     attachment.name +
     (attachment.text ? " · " + attachment.text.length + " 字" : "");
   const remove = document.createElement("button");
-  remove.textContent = "×";
+  remove.innerHTML = icon("close");
   remove.ariaLabel = "移除附件";
   remove.onclick = () => {
     attachment = null;
@@ -242,6 +248,7 @@ function render(streaming = false) {
   $("#welcome").hidden = messages.length > 0;
   document.body.classList.toggle("has-messages", messages.length > 0);
   const root = $("#messages");
+  const expandedSources = new Set([...root.querySelectorAll(".sources[open]")].map(el => el.dataset.message));
   if (!streaming) root.replaceChildren();
   const visibleContent = mathConversation(messages);
   for (const [index, m] of messages.entries()) {
@@ -256,8 +263,8 @@ function render(streaming = false) {
       m.role === "user"
         ? "你"
         : `<span class="badge">VEAIX</span> ${escape(m.model || "")}`;
-    if (m.role==="assistant" && m.search && m.searched===false) {
-      const status=document.createElement("small");status.textContent="本轮未联网";meta.append(status);
+    if (busy && index === messages.length-1 && m.activity === "search") {
+      const status=document.createElement("small");status.className="search-activity";status.textContent="正在联网检索";meta.append(status);
     }
     const body = document.createElement("div");
     body.className = "body";
@@ -272,7 +279,9 @@ function render(streaming = false) {
       }
       if (m.file) {
         const file = document.createElement("small");
-        file.textContent = "\n▤ " + m.file;
+        file.className = "message-file";
+        file.innerHTML = icon("file");
+        file.append(m.file);
         body.append(file);
       }
     } else if (m.picture) {
@@ -289,19 +298,25 @@ function render(streaming = false) {
     } else if (!m.content && busy && index === messages.length - 1) {
       body.innerHTML =
         '<span class="loading">' +
-        (m.search
-          ? m.activity || "正在判断是否需要联网…"
+        (m.activity === "search"
+          ? ""
           : mode === "image"
             ? "正在创作画面，稍等片刻…"
-            : "正在思考，稍等片刻…") +
+            : m.activity === "model" ? "模型正在处理…" : "正在思考…") +
         "</span>";
     } else {
       const content = cleanAnswer(visibleContent[index]);
       const prompt = messages[index-1];
       const expected = m.format || (prompt?.role === "user" ? requestedFormat(promptText(prompt)) : "");
-      const files = filesIn(content, busy && index === messages.length-1 || !!m.error, expected);
+      let files = filesIn(content, busy && index === messages.length-1 || !!m.error, expected);
       let prose = content;
       for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
+      // Keep an HTML entry point with its companion source files for batch export.
+      if (files.some(f=>f.format==="html") && /^ {0,3}(?:`{3,}|~{3,})\S/m.test(prose)) {
+        files = files.filter(f=>f.format!=="html");
+        prose = content;
+        for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
+      }
       const parsed = parseMathMarkdown(prose);
       body.innerHTML = DOMPurify.sanitize(
         parsed.html,
@@ -328,6 +343,7 @@ function render(streaming = false) {
           slot.textContent = parsed.math[index].tex;
         }
       });
+      decorateCode(body,parsed.codeLabels,!(busy && index === messages.length-1) && !m.error && !m.truncated);
       for (const [number,file] of files.entries()) {
         const key = id + "/" + index + "/" + number;
         file.stopped = !!m.error;
@@ -352,9 +368,13 @@ function render(streaming = false) {
     if (m.sources?.length) {
       const sources = document.createElement("details");
       sources.className = "sources";
+      sources.dataset.message = id + "/" + index;
+      sources.open = expandedSources.has(sources.dataset.message);
       const summary = document.createElement("summary");
-      summary.textContent = "参考来源 · " + m.sources.length;
+      summary.innerHTML = icon("book") + '参考来源 <span class="source-count"></span>' + icon("chevron");
+      summary.querySelector(".source-count").textContent = String(m.sources.length);
       sources.append(summary);
+      const list = document.createElement("ol");
       for (const [i, source] of m.sources.slice(0, 20).entries()) {
         const url = publicURL(source.url);
         if (!url) continue;
@@ -364,12 +384,20 @@ function render(streaming = false) {
         link.rel = "noopener noreferrer";
         const title = document.createElement("strong"),
           host = document.createElement("small");
-        title.textContent = `${i + 1}. ${String(source.title).slice(0, 180)}`;
+        title.textContent = String(source.title).slice(0, 180);
+        const number = document.createElement("span");
+        number.className = "source-number";
+        number.textContent = String(i + 1);
         const engine = { exa: "Exa", linkup: "Linkup", ceramic: "Ceramic" }[source.engine];
         host.textContent = [new URL(url).hostname, engine].filter(Boolean).join(" · ");
-        link.append(title, host);
-        sources.append(link);
+        const text = document.createElement("span");
+        text.append(title, host);
+        link.append(number, text);
+        link.insertAdjacentHTML("beforeend", icon("external"));
+        const item = document.createElement("li");
+        item.append(link); list.append(item);
       }
+      sources.append(list);
       node.append(sources);
     }
     if (m.role === "assistant" && (m.content || m.picture || m.error)) {
@@ -462,10 +490,12 @@ function paintHistory() {
     };
     const del = document.createElement("button");
     del.className = "history-delete";
-    del.textContent = "×";
+    del.innerHTML = icon("close");
     del.ariaLabel = "删除 " + h.title;
     del.onclick = async () => {
-      if (busy || !confirm("删除这段对话？此操作无法撤销。")) return;
+      const auth = authEpoch;
+      if (busy || !await confirmRemoval("删除这段对话？", "「" + h.title + "」将从历史记录中永久删除。", "删除对话")) return;
+      if (busy || !user || auth !== authEpoch) return;
       await pendingSave;
       try {
         await api("/api/history/" + h.id, { method: "DELETE" });
@@ -524,6 +554,8 @@ async function save(model) {
   await pendingSave;
 }
 function account() {
+  updateSearchControl();
+  $("#session-status").parentElement.dataset.connected = String(!!user);
   $("#session-status").textContent = user ? "账户已连接" : "临时对话";
   $("#account-label").replaceChildren();
   const label = document.createElement("span");
@@ -586,6 +618,7 @@ async function generate(retry = false) {
     content: "",
     model: mode === "image" ? "FLUX.1 Schnell" : selected.name,
     search: mode === "chat" && useSearch,
+    ...(mode === "chat" && useSearch ? {searched:false} : {}),
     format: mode === "chat" ? requestedFormat(promptText(messages.at(-1)), $("#file-format").value || priorFormat) : "",
   };
   messages.push(response);
@@ -663,19 +696,21 @@ async function generate(retry = false) {
             obj.error?.message || obj.error || "模型生成中断，请重试。",
           );
         if (obj.activity) {
-          const {stage,round,count}=obj.activity;
+          const {stage}=obj.activity;
           if (Array.isArray(obj.activity.sources)) response.sources = obj.activity.sources;
-          if (stage!=="plan") response.searched=stage!=="direct";
-          response.activity=stage==="search" ? (round===1?"正在联网搜索…":"正在补充搜索 · 第 "+round+" 轮…") :
-            stage==="synthesis" ? "正在整理 "+count+" 个来源…" : stage==="direct" ? "无需联网，正在回答…" : "正在判断是否需要联网…";
+          if (stage==="search" || stage==="synthesis") response.searched=true;
+          response.activity=stage;
         }
         response.content += extractText(obj);
         if (Array.isArray(obj.sources)) response.sources = obj.sources;
         if (obj.warning) showNotice(String(obj.warning));
+        if (obj.truncated) response.truncated=true;
         if (obj.choices?.[0]?.finish_reason) {
           ended = true;
-          if (obj.choices[0].finish_reason === "length")
+          if (obj.choices[0].finish_reason === "length") {
+            response.truncated = true;
             showNotice("已达到模型本次输出上限，可以继续追问。");
+          }
         }
       };
       while (true) {
@@ -919,7 +954,6 @@ $("#logout").onclick = async () => {
     user = null;
     revisions.clear();
     useSearch = false;
-    $("#web-search").setAttribute("aria-pressed", "false");
     history = [];
     $("#account-dialog").close();
     reset();
@@ -1025,15 +1059,21 @@ $("#export").innerHTML = icon("download") + "<span>导出</span>";
 modelHub = initModelHub({ api, getUser: () => user, getModels: () => models, setModels: value => { models = value; }, getBusy: () => busy, toast, showNotice, onModelChange: enable, openSidebar: sidebar });
 function paintModel() { modelHub?.render(); }
 function closePicker(focus = false) { modelHub?.close(focus); }
+function updateSearchControl() {
+  const toggle = $("#web-search");
+  toggle.setAttribute("aria-pressed", String(useSearch));
+  toggle.title = !user ? "登录后使用联网搜索" : useSearch ? "关闭按需联网" : "开启按需联网";
+  $("#search-engine").disabled = !user || !useSearch;
+  $("#search-cost").textContent = !user ? "登录后可使用联网搜索。" : useSearch
+    ? "按需联网已开启，实际检索时使用站点余额。" : "开启「联网」可选择引擎，实际检索时使用站点余额。";
+}
 $("#web-search").onclick = () => {
   if (!user) {
     $("#login-dialog").showModal();
     return;
   }
   useSearch = !useSearch;
-  $("#web-search").setAttribute("aria-pressed", String(useSearch));
-  $("#search-engine").disabled = !useSearch;
-  toast(useSearch ? "已允许按需联网，实际搜索时使用站点余额" : "已关闭联网搜索");
+  updateSearchControl();
 };
 matchMedia("(max-width:760px)").addEventListener("change", () =>
   sidebar(false),

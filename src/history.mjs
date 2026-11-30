@@ -23,6 +23,7 @@ export function historyRecord(body) {
         message.search = true;
         if (typeof m.searched === "boolean") message.searched=m.searched;
       }
+      if (m.truncated === true) message.truncated=true;
       if (typeof m.picture === "string" && (generated.test(m.picture) || uploaded.test(m.picture))) message.picture = m.picture;
       if (Array.isArray(m.sources)) message.sources = m.sources.slice(0,20).flatMap(s => {
         const url = publicURL(s?.url);

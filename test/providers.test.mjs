@@ -216,3 +216,21 @@ test("an interrupted stream after partial text is explicitly marked incomplete",
   const r = await runProvider(model("mistral"), "secret-test", messages);
   const text = await r.text(); assert.match(text, /Partial/); assert.match(text, /error/);
 });
+
+test("a Fable gateway finishes on its Anthropic stop event even if the HTTP body stays open", async t=>{
+  let stopped=false;
+  mockFetch(t,async(_url,init)=>{
+    assert.equal(JSON.parse(init.body).max_tokens,128000);
+    return new Response(new ReadableStream({start(controller) {
+      const events=[{type:"content_block_delta",delta:{type:"thinking_delta",thinking:"PRIVATE_THOUGHT"}},
+        {type:"content_block_start",content_block:{type:"text",text:"首字"}},
+        {type:"content_block_delta",delta:{type:"text_delta",text:"正文"}},
+        {type:"message_delta",delta:{stop_reason:"end_turn"}}];
+      controller.enqueue(new TextEncoder().encode(events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")));
+    },cancel(){stopped=true;}}),{headers:{"content-type":"text/event-stream"}});
+  });
+  const {body}=await runProvider({...model("anthropic","claude-fable-5-2"),customEndpoint:"https://gateway.example/v1"},"fixture",messages);
+  const out=await new Response(body).text();
+  assert(out.includes("首字") && out.includes("正文") && out.includes("[DONE]"));
+  assert(out.includes('"stage":"model"'));assert(!out.includes("PRIVATE_THOUGHT"));assert(stopped);
+});

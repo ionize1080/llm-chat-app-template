@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 import { slides, blocks, presentation, documentFile } from "./office.mjs";
 let loading;
-function office() {
+export function office() {
   if (!loading) loading=new Promise((resolve,reject)=>{
     const script=document.createElement("script"); script.src="/office/pptxgen.bundle.js";
     script.onload=resolve; script.onerror=()=>{ loading=null;script.remove();reject(new Error("文件组件加载失败，请重试。")); };
@@ -32,6 +32,8 @@ export function artifactCard(file,notify,open) {
   const description = el("div");
   description.append(el("small",file.format.toUpperCase()),el("strong",file.title));
   card.append(description,button("预览",open));
+  if (file.format === "html" && !file.draft) card.append(button("复制代码",() =>
+    navigator.clipboard.writeText(file.content).then(()=>notify("代码已复制"),()=>notify("复制失败，请手动选择代码。"))));
   if (!file.draft) card.append(button("下载",()=>download(file,notify)));
   return card;
 }
@@ -40,6 +42,7 @@ export function createCanvas(notify) {
   const panel = document.querySelector("#canvas-panel"), view = panel.querySelector(".artifact-view");
   const title = panel.querySelector("h2"), state = panel.querySelector("small");
   const save = panel.querySelector(".canvas-save"), closeButton = panel.querySelector(".canvas-close");
+  const copy = panel.querySelector(".canvas-copy");
   let active = null, dismissed = null, timer, latest, painted;
   function close(restore = false) {
     clearTimeout(timer);
@@ -52,8 +55,10 @@ export function createCanvas(notify) {
   }
   closeButton.onclick = () => close(true);
   save.onclick = () => latest && download(latest,notify);
+  copy.onclick = () => latest && navigator.clipboard.writeText(latest.content).then(()=>notify("代码已复制"),()=>notify("复制失败，请手动选择代码。"));
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && active && !document.querySelector("dialog[open]")) close(true);
+    if (event.key === "Escape" && !event.defaultPrevented && active &&
+        !document.querySelector("dialog[open], #generation-options[aria-expanded=true], #model-trigger[aria-expanded=true]")) close(true);
   });
   function paint() {
     clearTimeout(timer); timer = null;
@@ -97,6 +102,7 @@ export function createCanvas(notify) {
     title.textContent = file.title;
     state.textContent = file.draft ? (file.stopped ? "未完成" : "正在生成…") : "预览";
     save.hidden = file.format === "answer"; save.disabled = !!file.draft;
+    copy.hidden = file.format !== "html"; copy.disabled = !!file.draft;
     if (!painted || !file.draft) paint();
     else if (!timer) timer = setTimeout(paint,300);
   }

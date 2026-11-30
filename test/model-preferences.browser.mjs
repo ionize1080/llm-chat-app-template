@@ -271,3 +271,100 @@ test("a private catalog arriving after logout cannot change the guest picker or 
   assert.equal(await page.getByRole("option").filter({hasText:"Private model"}).count(),0);
   assert.equal(await page.locator(".model-group-label").filter({hasText:"最近使用"}).count(),0);
 });
+
+async function capture(tab,name) {
+  if (process.env.VEAIX_UI_SCREENSHOTS) await tab.screenshot({path:process.env.VEAIX_UI_SCREENSHOTS+"/"+name+".png",animations:"disabled"});
+}
+test("options dismiss on outside click, focus and Escape, including nested pickers and mobile placement",async()=>{
+  await visit(page);
+  for (const [width,height] of [[1280,850],[360,760],[667,375]]) {
+    await page.setViewportSize({width,height});
+    const trigger=page.locator("#generation-options"), panel=page.locator("#generation-panel");
+    await trigger.click(); await panel.waitFor();
+    const box=await panel.boundingBox();
+    assert(box.x>=0 && box.y>=0 && box.x+box.width<=width+1 && box.y+box.height<=height+1);
+    await capture(page,"options-"+width);
+    const format=page.locator("#file-format");
+    await format.click(); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter");
+    assert(await panel.isVisible());
+    await page.keyboard.press("Escape"); await panel.waitFor({state:"hidden"});
+    assert(await trigger.evaluate(el=>el===document.activeElement));
+    await trigger.click(); await page.locator("#input").click(); assert(!await panel.isVisible());
+    await trigger.click(); await page.locator("#model-trigger").click();
+    await page.locator("#model-picker").waitFor();assert(!await panel.isVisible());
+    await page.locator("#models-close").click(); await trigger.click();
+    await page.locator("#input").focus();assert(!await panel.isVisible());
+  }
+  await page.locator("#theme").click();await page.locator("#generation-options").click();await capture(page,"options-dark");
+  await page.emulateMedia({reducedMotion:"reduce"});
+  assert.equal(await page.locator("#generation-panel").evaluate(el=>getComputedStyle(el).animationName),"none");
+});
+
+test("history scrolls by wheel and keyboard without consuming space for a scrollbar",async()=>{
+  for(let n=0;n<35;n++) await historyEntry("历史 "+n,base.id,"chat",n+1);
+  await visit(page);await login(page);
+  const history=page.locator("#history");await history.locator(".history-row").first().waitFor();await history.hover();
+  assert.equal(await history.evaluate(el=>getComputedStyle(el).scrollbarWidth),"none");
+  await page.mouse.wheel(0,480);await page.waitForFunction(()=>document.querySelector("#history").scrollTop>0);
+  await history.focus();await history.press("Control+End");await history.press("PageUp");
+  await page.locator(".history-delete").first().click();
+  await page.locator("#confirm-dialog").waitFor();await page.getByRole("button",{name:"取消",exact:true}).click();
+  assert.equal(await history.locator(".history-row").count(),35);
+});
+
+test("gateway directory filtering, bulk selection and manual IDs survive save and reopen",async()=>{
+  await visit(page);await login(page);await page.locator("#keys-open").click();await page.locator("#custom-open").click();
+  const form=page.locator("#connection-form");
+  await form.locator("[name=name]").fill("Example gateway");
+  await form.locator("[name=endpoint]").fill("https://gateway.example/v1");
+  await form.locator("[name=key]").fill("local-fixture-credential");
+  await form.locator("[name=models]").fill("manual-id");
+  await page.route("**/api/connections/discover",route=>route.fulfill({json:{models:["claude-one","claude-two","qwen"].map(id=>({id,maxOutputTokens:16000}))}}));
+  await page.locator("#connection-discover").click(); const filter=page.locator("#catalog-query");
+  await filter.fill("claude");await page.locator("#catalog-bulk").click();
+  assert.equal(await form.locator("[name=models]").inputValue(),"manual-id\nclaude-one\nclaude-two");
+  await filter.fill("qwen");await page.getByRole("checkbox",{name:"qwen",exact:true}).check();
+  await filter.fill("two");await page.locator("#catalog-bulk").click();
+  await filter.fill(""); await capture(page,"gateway-selection");
+  assert.deepEqual((await form.locator("[name=models]").inputValue()).split("\n"),["manual-id","claude-one","qwen"]);
+  const result=responseFor(page,"/api/connections");await form.locator("[type=submit]").click();
+  assert.equal((await result).status(),200);
+  await page.locator("#connection-status").getByText("已保存",{exact:false}).waitFor();
+  await page.locator("#connection-close").click();await page.locator("#custom-open").click();
+  await page.locator("#connection-id").selectOption({label:"Example gateway"});
+  assert.equal(await form.locator("[name=models]").inputValue(),"manual-id\nclaude-one\nqwen");
+});
+
+test("web permission stays quiet, citations expand, per-file copy and ZIP preserve the code",async()=>{
+  await visit(page);await login(page);await visit(page);
+  await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
+  await page.locator("#web-search").click();assert.equal(await page.locator("#web-search").getAttribute("aria-pressed"),"true");
+  assert(!await page.locator("#toast").isVisible());
+  const blocks=["```python filename=src/main.py","print('你好')","```","","```json filename=config.json",'{ "enabled": true }',"```"].join("\n");
+  const sources=[{title:"示例报道",url:"https://example.org/news/1",engine:"exa"}];
+  await page.route("**/api/chat",route=>{
+    const payload=route.request().postDataJSON();assert(payload.search && payload.searchProgress);assert.equal(payload.messages.at(-1).content,"新加坡最近新闻");
+    const events=[{activity:{stage:"search",round:1}},{activity:{stage:"synthesis",count:1,sources}},{response:blocks,sources}];
+    return route.fulfill({contentType:"text/event-stream",body:events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")+"data: [DONE]\n\n"});
+  });
+  await page.locator("#input").fill("新加坡最近新闻");await page.locator("#input").press("Enter");
+  const bundle=page.getByRole("button",{name:"下载全部 (.zip)",exact:true});await bundle.waitFor();
+  assert(!await page.getByText("本轮未联网",{exact:true}).count());
+  const frames=page.locator("#messages .code-frame");assert.equal(await frames.count(),2);
+  await frames.first().getByRole("button",{name:"复制代码"}).click();
+  assert.equal((await page.evaluate(()=>navigator.clipboard.readText())).replaceAll("\r\n","\n"),"print('你好')\n");
+  const single=page.waitForEvent("download");await frames.first().getByRole("button",{name:"下载",exact:true}).click();
+  const file=await single;assert.equal(file.suggestedFilename(),"main.py");assert.equal(await readFile(await file.path(),"utf8"),"print('你好')\n");
+  const all=page.waitForEvent("download");await bundle.click();
+  const archive=await all;assert.equal(archive.suggestedFilename(),"veaix-code.zip");
+  const encoded=(await readFile(await archive.path())).toString("base64");
+  assert.deepEqual(await page.evaluate(async data=>{
+    const zip=await window.JSZip.loadAsync(data,{base64:true});
+    return Promise.all(["src/main.py","config.json"].map(name=>zip.file(name).async("string")));
+  },encoded),["print('你好')\n",'{ "enabled": true }\n']);
+  await page.locator(".sources summary").click();await page.getByRole("link",{name:/示例报道/}).waitFor();
+  await capture(page,"code-and-sources");
+  await page.getByRole("button",{name:"在画布中查看"}).click();
+  await page.locator("#canvas-panel .code-frame").last().getByRole("button",{name:"复制代码"}).click();
+  assert.equal((await page.evaluate(()=>navigator.clipboard.readText())).replaceAll("\r\n","\n"),'{ "enabled": true }\n');
+});

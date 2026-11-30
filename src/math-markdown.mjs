@@ -92,7 +92,7 @@ function protectTablePipes(source) {
  */
 export function parseMathMarkdown(source) {
   const protectedText = protectTablePipes(String(source));
-  const math = [];
+  const math = [], codeLabels = [];
   let tail = null;
   const renderer = token => {
     if (token.pending) {
@@ -105,13 +105,17 @@ export function parseMathMarkdown(source) {
     return `<${tag} data-veaix-math="${index}"></${tag}>`;
   };
   const markdown = new Marked({gfm:true});
-  markdown.use({extensions:[
+  markdown.use({renderer:{code(token) {
+    const index = codeLabels.push(token.lang || "") - 1;
+    const lang = (token.lang || "").split(/\s+/)[0];
+    return `<pre data-code-index="${index}"><code${lang ? ' class="language-' + htmlEscape(lang) + '"' : ""}>${htmlEscape(token.text.replace(/\n$/,""))}\n</code></pre>\n`;
+  }},extensions:[
     {name:"veaixMathBlock",level:"block",start(src) { const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(src); return match?.index; },
       tokenizer(src) {return mathToken(src,true);},renderer},
     {name:"veaixMathInline",level:"inline",start(src) { const match = /\$|\\[([]/.exec(src); return match?.index; },
       tokenizer(src) {if (!this.lexer.state.inRawBlock) return mathToken(src,false);},renderer},
   ]});
-  return {html:markdown.parse(protectedText.source).replaceAll(protectedText.marker,"|"),math,tail};
+  return {html:markdown.parse(protectedText.source).replaceAll(protectedText.marker,"|"),math,tail,codeLabels};
 }
 
 // Join only the render view. Copies, exports, history and API messages retain

@@ -20,7 +20,7 @@
     <nav class="workspace-nav" aria-label="创作工具"><button class="nav active" data-mode="chat"><span></span>自由对话</button><button class="nav" data-mode="image"><span></span>图片创作</button><button class="nav" id="browse-models"><span data-icon="models"></span>模型库<span id="model-count" class="nav-count"></span></button></nav>
     <div class="history-heading"><span>最近的对话</span><button id="refresh-history" class="icon-btn" title="刷新历史记录" aria-label="刷新历史记录"></button></div>
     <label class="history-search"><span data-icon="search"></span><input id="history-search" type="search" placeholder="搜索对话" aria-label="搜索历史对话" /></label>
-    <div id="history"><div class="history-empty">给想法一个归处。<br />登录后，在这里继续之前的对话。</div></div>
+    <div id="history" role="region" aria-label="最近的对话" tabindex="0"><div class="history-empty">给想法一个归处。<br />登录后，在这里继续之前的对话。</div></div>
     <div class="sidebar-bottom">
       <button id="keys-open" class="connection-link"><span data-icon="key"></span><span>连接你的模型<small>保存 API 密钥 · BYOK</small></span><span data-icon="arrow"></span></button>
       <div class="quota-card"><span class="status-dot"></span>普通模型 · 免费额度<small>付费模型登录后可用</small></div>
@@ -43,12 +43,18 @@
             <div id="model-picker" class="model-picker" role="dialog" aria-label="选择模型" hidden>
               <div class="picker-heading"><div><strong>选择模型</strong><small id="catalog-status">正在连接模型目录…</small></div><button id="models-refresh" class="icon-btn" title="刷新模型目录" aria-label="刷新模型目录"><span data-icon="refresh"></span></button><button id="models-close" class="icon-btn" aria-label="关闭模型选择"><span data-icon="close"></span></button></div>
               <label class="model-search"><span data-icon="search"></span><input id="model-search" type="search" placeholder="搜索模型、厂商或能力" aria-label="搜索模型" autocomplete="off" /><kbd>Esc</kbd></label>
-              <div class="model-filters"><div class="segmented" role="group" aria-label="模型范围"><button data-model-scope="all" aria-pressed="true">全部</button><button data-model-scope="ready" aria-pressed="false">可用</button><button data-model-scope="vision" aria-pressed="false">视觉</button></div><select id="provider-filter" aria-label="按服务商筛选"><option value="all">所有服务商</option></select></div>
+              <div class="model-filters"><div class="segmented" role="group" aria-label="模型范围"><button data-model-scope="all" aria-pressed="true">全部</button><button data-model-scope="ready" aria-pressed="false">可用</button><button data-model-scope="vision" aria-pressed="false">视觉</button></div><span class="select-wrap"><select id="provider-filter" aria-label="按服务商筛选"><option value="all">所有服务商</option></select></span></div>
               <div id="model-results" class="model-results"></div><div id="model-options" role="listbox" aria-label="模型列表"></div>
               <div class="picker-footer"><p class="picker-note">价格为每百万 token 的美元参考价。</p><button id="model-login" class="text-btn" hidden>登录解锁</button><button id="model-keys" class="text-btn"><span data-icon="key"></span>管理密钥</button></div>
             </div>
-          </div><span id="image-model" hidden>FLUX.1 Schnell</span><button id="web-search" class="search-toggle" aria-pressed="false" title="联网搜索 · 登录专属"><span data-icon="globe"></span><span>联网</span></button>
-          <details id="generation-options"><summary title="生成设置">选项</summary><div class="generation-panel"><label>输出格式<select id="file-format"><option value="">自动识别</option><option value="pptx">PowerPoint (.pptx)</option><option value="docx">Word (.docx)</option><option value="html">网页 (.html)</option></select></label><label>思考等级<select id="effort" aria-label="思考等级"><option value="">模型默认</option></select></label><label>联网搜索引擎<select id="search-engine"><option value="auto">自动选择 · Exa / Linkup</option><option value="exa">Exa · 网页摘录</option><option value="linkup">Linkup · 网页搜索</option><option value="ceramic">Ceramic · 经济模式</option></select></label></div></details>
+          </div><span id="image-model" hidden>FLUX.1 Schnell</span><button id="web-search" class="search-toggle" aria-pressed="false" aria-label="联网搜索" aria-describedby="search-cost"><span class="search-symbol"><span data-icon="globe"></span><span class="search-state" data-icon="check"></span></span><span>联网</span></button>
+          <button type="button" id="generation-options" class="options-toggle" popovertarget="generation-panel" aria-expanded="false" aria-controls="generation-panel" title="对话选项"><span data-icon="sliders"></span><span>选项</span><span data-icon="chevron"></span></button>
+          <div id="generation-panel" class="generation-panel" popover="auto" role="group" aria-label="对话选项">
+            <label><span class="setting-label"><span data-icon="file"></span>输出格式</span><span class="select-wrap"><select id="file-format"><option value="">自动识别</option><option value="pptx">PowerPoint (.pptx)</option><option value="docx">Word (.docx)</option><option value="html">网页 (.html)</option></select></span></label>
+            <label><span class="setting-label"><span data-icon="effort"></span>思考等级</span><span class="select-wrap"><select id="effort" aria-label="思考等级"><option value="">模型默认</option></select></span></label>
+            <label><span class="setting-label"><span data-icon="globe"></span>联网搜索引擎</span><span class="select-wrap"><select id="search-engine" aria-describedby="search-cost" disabled><option value="auto">自动选择 · Exa / Linkup</option><option value="exa">Exa · 网页摘录</option><option value="linkup">Linkup · 网页搜索</option><option value="ceramic">Ceramic · 经济模式</option></select></span></label>
+            <p id="search-cost">实际检索时使用站点余额。</p>
+          </div>
         </div><button id="send" class="send" aria-label="发送消息" disabled></button></div>
       </div>
       <div class="composer-caption"><span id="privacy-note">游客对话不会保存，刷新即清空。</span><span>Enter 发送 · Shift + Enter 换行</span></div><div id="region-note" hidden>当前地区启用内容过滤，部分话题不可用。</div>
@@ -56,6 +62,7 @@
   </main>
   <section id="canvas-panel" aria-labelledby="canvas-title" hidden>
     <div class="canvas-toolbar"><div><small>预览</small><h2 id="canvas-title">画布</h2></div>
+      <button type="button" class="canvas-copy text-btn" hidden><span data-icon="copy"></span>复制代码</button>
       <button type="button" class="canvas-save text-btn"><span data-icon="download"></span>下载</button>
       <button type="button" class="canvas-close icon-btn" aria-label="关闭预览" title="关闭预览"><span data-icon="close"></span></button>
     </div>
@@ -63,7 +70,7 @@
   </section>
   <input id="file" type="file" accept=".pdf,.txt,.md,.csv,.json,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.log,.jpg,.jpeg,.png,.webp" hidden />
   <dialog id="login-dialog" aria-labelledby="login-title"><form id="login-form"><button type="button" class="dialog-close icon-btn" aria-label="关闭"><span data-icon="close"></span></button><img class="modal-mark" src="/logo-symbol.png" alt="" width="44" height="44" /><h2 id="login-title">欢迎回到 VEAIX</h2><p>让对话延续，让喜欢的模型随时就绪。</p><label>邮箱<input name="email" type="email" autocomplete="username" required placeholder="你的邮箱" /></label><label>密码<input name="password" type="password" autocomplete="current-password" required placeholder="输入密码" /></label><div id="login-error" role="alert"></div><button class="primary" type="submit">登录</button><small>目前仅向指定账户开放。游客可使用普通对话模型。</small></form></dialog>
-  <dialog id="account-dialog" aria-labelledby="account-title"><div class="dialog-content"><button class="dialog-close icon-btn" aria-label="关闭"><span data-icon="close"></span></button><span class="account-dialog-icon" data-icon="user"></span><h2 id="account-title">你的空间</h2><p id="user-email"></p><button id="account-keys" class="settings-row"><span data-icon="key"></span><span>模型与 API 密钥<small>管理已保存的连接</small></span><span data-icon="arrow"></span></button><p class="account-privacy">历史记录仅登录后可见。上传内容会发送给所选模型用于回答；登录后的对话与附件内容随会话保存。</p><button id="logout" class="secondary full-width">退出登录</button></div></dialog>
+  <dialog closedby="any" id="account-dialog" aria-labelledby="account-title"><div class="dialog-content"><button class="dialog-close icon-btn" aria-label="关闭"><span data-icon="close"></span></button><span class="account-dialog-icon" data-icon="user"></span><h2 id="account-title">你的空间</h2><p id="user-email"></p><button id="account-keys" class="settings-row"><span data-icon="key"></span><span>模型与 API 密钥<small>管理已保存的连接</small></span><span data-icon="arrow"></span></button><p class="account-privacy">历史记录仅登录后可见。上传内容会发送给所选模型用于回答；登录后的对话与附件内容随会话保存。</p><button id="logout" class="secondary full-width">退出登录</button></div></dialog>
   <dialog id="keys-dialog" class="keys-dialog" aria-labelledby="keys-title">
     <div class="keys-header"><div><h2 id="keys-title">连接你的模型</h2><p>使用自己的 API 密钥，选择适合你的智能。</p></div><button class="dialog-close icon-btn" aria-label="关闭密钥设置"><span data-icon="close"></span></button></div>
     <button type="button" id="custom-open" class="secondary custom-entry">自定义兼容连接</button>
@@ -77,18 +84,25 @@
   </dialog>
   <dialog id="connections-dialog" aria-labelledby="connections-title">
     <form id="connection-form" class="connection-form">
-      <div class="connection-heading"><h2 id="connections-title">自定义兼容连接</h2><button type="button" id="connection-close" aria-label="关闭">关闭</button></div>
-      <label>已保存的连接<select id="connection-id"><option value="">新建连接</option></select></label>
-      <div class="connection-pair"><label>连接名称<input name="name" maxlength="80" placeholder="我的 Claude 网关"></label><label>接口协议<select name="protocol"><option value="anthropic">Anthropic Messages</option><option value="openai">OpenAI Chat Completions</option></select></label></div>
+      <div class="connection-heading"><h2 id="connections-title">自定义兼容连接</h2><button type="button" id="connection-close" class="icon-btn" aria-label="关闭"><span data-icon="close"></span></button></div>
+      <label>已保存的连接<span class="select-wrap"><select id="connection-id"><option value="">新建连接</option></select></span></label>
+      <div class="connection-pair"><label>连接名称<input name="name" maxlength="80" placeholder="我的 Claude 网关"></label><label>接口协议<span class="select-wrap"><select name="protocol"><option value="anthropic">Anthropic Messages</option><option value="openai">OpenAI Chat Completions</option></select></span></label></div>
       <label>API 地址<input type="url" name="endpoint" required placeholder="https://gateway.example.com/v1" autocomplete="off"></label>
       <label>此网关的 API Key<input type="password" name="key" autocomplete="new-password" placeholder="更换地址时需重新填写"></label>
       <div class="connection-heading"><label for="connection-models">启用的模型 ID</label><button id="connection-discover" type="button">获取模型</button></div>
-      <select id="discovered-models" aria-label="从目录添加模型" hidden></select>
+      <section id="discovered-models" class="catalog-selection" aria-label="从目录选择模型" hidden>
+        <div class="catalog-tools"><label class="catalog-search"><span data-icon="search"></span><input id="catalog-query" type="search" placeholder="筛选模型" aria-label="筛选网关模型"></label><button id="catalog-bulk" type="button">全选当前结果</button></div>
+        <div id="catalog-checks" role="group" aria-label="可选模型"></div>
+        <small id="catalog-count" role="status"></small>
+      </section>
       <textarea name="models" id="connection-models" rows="3" required placeholder="每行一个模型 ID，也可从上方目录添加"></textarea>
       <label>网关输出上限（可选，token）<input type="number" name="maxOutputTokens" min="1" max="2000000" placeholder="优先采用模型目录公布值"></label>
       <p id="connection-status" role="status"></p>
       <div class="key-form-actions"><button type="button" id="connection-delete" hidden>移除连接</button><button type="submit" class="primary">保存连接</button></div>
     </form>
+  </dialog>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-description" closedby="any">
+    <form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-description"></p><div class="confirm-actions"><button value="cancel" class="secondary" autofocus>取消</button><button value="confirm" class="confirm-remove"></button></div></form>
   </dialog>
   <dialog id="challenge-dialog" aria-labelledby="challenge-title"><div class="dialog-content">
     <h2 id="challenge-title">安全验证</h2><div id="challenge-widget"></div>

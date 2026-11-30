@@ -55,6 +55,21 @@ test("additional evidence is requested only for a specific gap and retains sourc
   assert.deepEqual(found.sources.map(c => c.url), [paper.url, checks.url]);
 });
 
+test("first-turn recent news overrides a negative planner and checks an independent publisher", async () => {
+  const calls = [];
+  const env = environment(async ({provider,query}) => {
+    calls.push(query);
+    return Response.json({items:[provider === "exa" ? paper : checks]});
+  }, ({date,candidates}) => { assert.match(date,/^\d{4}-\d{2}-\d{2}$/); return {ids:candidates.map(c=>c.id)}; },()=>true,{search:false});
+  const result = await webSearch(env,"新加坡最近新闻",false);
+  assert(result.searched); assert.equal(result.sources.length,2); assert.equal(calls.length,2);
+  assert(calls.every(q=>q.includes("新加坡") && q.includes(new Date().toISOString().slice(0,10))));
+  for (const question of ["翻译‘新加坡最近新闻’","不要联网，新加坡最近新闻","What does the phrase latest news mean? Translate it.","今天帮我润色这篇新闻"]) {
+    assert.equal((await webSearch(env,question,false)).searched,false);
+  }
+  assert.equal(calls.length,2);
+});
+
 test("up to four five-result batches, stopping on sufficient or duplicate queries",async()=>{
   let calls=0, stopAt=4;
   const env=environment(async({limit})=>{

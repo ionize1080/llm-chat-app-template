@@ -136,14 +136,12 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
       effort.replaceChildren(new Option("模型默认",""),...levels.map(level=>new Option(({low:"低",medium:"中",high:"高",xhigh:"很高",max:"最高"})[level],level)));
     }
     effort.disabled = !levels.length;
-    $("#search-engine").disabled = !getUser() || !$("#web-search").getAttribute("aria-pressed")?.includes("true");
     $("#model-label").textContent = pendingDefault ? "正在恢复模型…" : selected?.name || "选择模型";
     $("#model-trigger").setAttribute("aria-busy", String(!!pendingDefault));
     $("#model-trigger").title = selected ? `${selected.name} · ${selected.note || names[modelProvider(selected)] || ""}` : "选择模型";
     $("#model-count").textContent = catalog ? String(models.length) : "";
     $("#model-login").hidden = !!getUser();
     $("#model-keys").hidden = !getUser();
-    $("#web-search").title = getUser() ? "允许模型按需联网 · 初次最多 5 条，可补查至 20 条" : "登录后使用联网搜索";
     if ($("#model-picker").hidden) return;
     const filter = $("#provider-filter"), previous = filter.value;
     const allProviders = [...new Set(models.map(modelProvider))];

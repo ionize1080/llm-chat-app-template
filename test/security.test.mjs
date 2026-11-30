@@ -185,6 +185,41 @@ test("every paid model and search is denied to guests before any provider call",
     assert.equal(response.status, 403);
   }
 });
+
+test("the answering model can look up evidence after streaming text without a front-loaded planner", async () => {
+  let passes=0, searches=0;
+  const url="https://developers.cloudflare.com/workers/";
+  const request=signedRequest({search:true,searchProgress:true,messages:[{role:"user",content:"解释这项技术并举例"}]});
+  const response=await worker.fetch(request,{RATE:rate,DB,AI:{
+    websearch:async({query})=>{assert.equal(query,"Workers API"); searches++;return Response.json({items:[{title:"Workers",url}]});},
+    run:async(_id,p)=>{
+      const system=p.messages[0].content;
+      if(system.startsWith("Review the"))return {response:'{"ids":[0]}'};
+      assert(!system.startsWith("Decide whether")); passes++;
+      if(passes===2) {
+        assert(p.messages.some(m=>m.role==="assistant" && m.content==="先看例子。"));
+        assert(p.messages.some(m=>m.content.includes(url)));
+        return {response:"核实完毕。"};
+      }
+      const marker=system.match(/\[\[web_[a-f0-9]+:/)[0];
+      const chunks=["先看例子。"+marker.slice(0,3),marker.slice(3)+"Workers API","]]"];
+      return new Response(chunks.map(response=>"data: "+JSON.stringify({response})+"\n\n").join("")+"data: [DONE]\n\n").body;
+    }}});
+  const out=await response.text();
+  assert.equal(passes,2);assert.equal(searches,1);
+  assert(out.indexOf("先看例子。")<out.indexOf('"stage":"search"'));
+  assert(out.includes(url) && out.includes("核实完毕。"));assert(!out.includes("[[web_"));
+});
+
+test("stable tasks stay direct and explicit opt-out prevents the answering model from accessing search",async()=>{
+  for(const prompt of ["帮我润色这段文字","不要联网，请查一下最近新闻"]) {
+    let passes=0;
+    const response=await worker.fetch(signedRequest({search:true,searchProgress:true,messages:[{role:"user",content:prompt}]}),{RATE:rate,DB,AI:{
+      run:async(_,p)=>{passes++;assert(!p.messages[0].content.startsWith("Decide whether"));assert.equal(p.messages[0].content.includes("[[web_"),!prompt.startsWith("不要"));return {response:"回答"};},
+      websearch:assert.fail}});
+    const out=await response.text();assert(out.includes("回答"));assert(!out.includes('"stage":"search"'));assert.equal(passes,1);
+  }
+});
 test("unknown models cannot be routed to paid inference", async () => {
   const response = await worker.fetch(
     req(
@@ -290,7 +325,7 @@ test("search excludes attachments and returns verifiable source metadata", async
         {
           role: "user",
           content:
-            'Cloudflare\n<uploaded_document name="private.txt">SECRET FILE CONTENT</uploaded_document>',
+            '请查 Cloudflare 官方文档\n<uploaded_document name="private.txt">SECRET FILE CONTENT</uploaded_document>',
         },
       ],
     }),
@@ -349,7 +384,7 @@ test("CN output moderation blocks both answer and attached sources", async () =>
   let calls = 0;
   const response = await worker.fetch(
     signedRequest(
-      { search: true, messages: [{ role: "user", content: "咖啡" }] },
+      { search: true, messages: [{ role: "user", content: "请查一下咖啡" }] },
       "CN",
     ),
     {
