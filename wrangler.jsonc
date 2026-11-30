@@ -12,8 +12,8 @@
     "run_worker_first": ["/api/*"],
   },
   "ai": { "binding": "AI" },
-  "vars": { "AI_GATEWAY_ID": "veaix-chat" },
-  "secrets": { "required": ["AUTH_SALT", "AUTH_HASH", "BYOK_ENCRYPTION_KEY"] },
+  "vars": { "AI_GATEWAY_ID": "veaix-chat", "TURNSTILE_SITEKEY": "0x4AAAAAAGZkqtH_nRuRMUIf" },
+  "secrets": { "required": ["AUTH_SALT", "AUTH_HASH", "BYOK_ENCRYPTION_KEY", "TURNSTILE_SECRET"] },
   "d1_databases": [
     {
       "binding": "DB",

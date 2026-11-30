@@ -1,6 +1,7 @@
 import { filesIn } from "./file-format.mjs";
-import { artifactCard } from "./artifacts.mjs";
+import { artifactCard, createCanvas } from "./artifacts.mjs";
 import { icon } from "./icons.mjs";
+import { challenge } from "./challenge-ui.mjs";
 import { initModelHub } from "./model-ui.mjs";
 import DOMPurify from "dompurify";
 import { mathConversation, parseMathMarkdown, renderMathHTML } from "./math-markdown.mjs";
@@ -18,7 +19,49 @@ let user = null,
   history = [],
   loadingFile = false;
 let useSearch = false;
-let modelHub;
+let modelHub, sitekey, guestExpires=0, verifying=false;
+const canvas = createCanvas(toast);
+let editing = null;
+const revisions = new Map();
+let pendingSave = Promise.resolve();
+const promptText = m => m.display ?? (m.file ? m.content.split('\n\n<uploaded_document')[0] : m.content);
+function copyText(text) {
+  return navigator.clipboard.writeText(text).then(() => toast("已复制")).catch(() => toast("复制失败，请手动选择文字"));
+}
+function actionButton(label,symbol,action,withText=false) {
+  const button=document.createElement("button");
+  button.type="button"; button.title=label; button.setAttribute("aria-label",label);
+  button.innerHTML=icon(symbol); if (withText) button.append(label);
+  button.onclick=action;
+  return button;
+}
+function editPrompt(index,body,actions) {
+  if (busy || loadingFile) return;
+  editing?.cancel();
+  const m = messages[index], editor = document.createElement("form");
+  editor.className = "prompt-editor";
+  const field = document.createElement("textarea");
+  field.value=promptText(m); field.maxLength=30000; field.setAttribute("aria-label","编辑提示词");
+  const note=document.createElement("small"); note.textContent = user ? "将从这里重新回答，原对话保留在历史记录中。" : "将从这里重新回答，替换后续消息。";
+  const buttons=document.createElement("div"), cancel=document.createElement("button"), submit=document.createElement("button");
+  cancel.type="button"; cancel.className="secondary"; cancel.textContent="取消";
+  submit.type="submit"; submit.className="primary"; submit.textContent="发送修改";
+  const stop=()=>{editor.remove(); body.hidden=actions.hidden=false; editing=null;};
+  cancel.onclick=()=>{stop();actions.lastElementChild.focus();};
+  field.oninput=()=>{submit.disabled=!field.value.trim();};
+  field.onkeydown=e=>{if(e.key==="Escape"){e.preventDefault();cancel.click();} if(e.key==="Enter" && (e.ctrlKey||e.metaKey) && !e.isComposing) editor.requestSubmit();};
+  editor.onsubmit=e=>{
+    e.preventDefault(); const value=field.value.trim();
+    if (!value || busy || loadingFile || verifying) return;
+    const suffix=m.file && m.content.startsWith(promptText(m)) ? m.content.slice(promptText(m).length) : "";
+    stop(); canvas.reset();
+    if (user) id=crypto.randomUUID();
+    messages=[...messages.slice(0,index),{...m,display:value,content:value+suffix}];
+    generate(true);
+  };
+  buttons.append(cancel,submit);editor.append(field,note,buttons);
+  body.hidden=actions.hidden=true;body.after(editor);editing={cancel:stop};field.focus();
+}
 let authEpoch = 0, historyRequestEpoch = 0, historyListEpoch = 0;
 const input = $("#input"),
   send = $("#send"),
@@ -145,13 +188,14 @@ function setMode(next) {
   $("#document-card").hidden = mode === "image";
   $("#welcome .welcome-note").textContent =
     mode === "image"
-      ? "↳ 图片与聊天共享免费额度，生成后可以下载。"
+      ? "↳ 登录后可以生成图片并下载。"
       : "↳ 可以聊文字，也可以带上一张图片或一份文件。";
   enable();
 }
 function reset(next = mode) {
-  if (busy) return;
+  if (busy || verifying) return;
   historyRequestEpoch++;
+  canvas.reset(); editing?.cancel();
   messages = [];
   id = crypto.randomUUID();
   attachment = null;
@@ -190,14 +234,17 @@ function renderAttachment() {
   chip.append(text, remove);
   el.append(chip);
 }
-function render() {
+function render(streaming = false) {
   $("#welcome").hidden = messages.length > 0;
   document.body.classList.toggle("has-messages", messages.length > 0);
   const root = $("#messages");
-  root.replaceChildren();
+  if (!streaming) root.replaceChildren();
   const visibleContent = mathConversation(messages);
   for (const [index, m] of messages.entries()) {
+    const prior = streaming && root.children[index];
+    if (prior && index !== messages.length - 1 && prior.renderedContent === visibleContent[index]) continue;
     const node = document.createElement("article");
+    node.renderedContent = visibleContent[index];
     node.className = "message " + m.role;
     const meta = document.createElement("div");
     meta.className = "meta";
@@ -236,14 +283,14 @@ function render() {
       body.innerHTML =
         '<span class="loading">' +
         (m.search
-          ? "正在查找来源并整理回答…"
+          ? m.activity || "正在判断是否需要联网…"
           : mode === "image"
             ? "正在创作画面，稍等片刻…"
             : "正在思考，稍等片刻…") +
         "</span>";
     } else {
       const content = cleanAnswer(visibleContent[index]);
-      const files = filesIn(content);
+      const files = filesIn(content, busy && index === messages.length-1 || !!m.error);
       let prose = content;
       for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
       const parsed = parseMathMarkdown(prose);
@@ -272,7 +319,13 @@ function render() {
           slot.textContent = parsed.math[index].tex;
         }
       });
-      for (const file of files) body.append(artifactCard(file, toast));
+      for (const [number,file] of files.entries()) {
+        const key = id + "/" + index + "/" + number;
+        file.stopped = !!m.error;
+        body.append(artifactCard(file,toast,()=>canvas.show(key,file)));
+        canvas.update(key,file,busy && index === messages.length-1);
+      }
+      if (content) canvas.update(id+"/"+index+"/answer", {format:"answer",title:"回答",content,body,draft:busy && index===messages.length-1}, false);
     }
     if (m.error) {
       const err = document.createElement("p");
@@ -281,13 +334,19 @@ function render() {
       body.append(err);
     }
     node.append(meta, body);
+    if (m.role === "user") {
+      const actions = document.createElement("div");actions.className="message-actions";
+      actions.append(actionButton("复制提示词","copy",()=>copyText(promptText(m))));
+      if (!busy) actions.append(actionButton("编辑提示词","edit",()=>editPrompt(index,body,actions)));
+      node.append(actions);
+    }
     if (m.sources?.length) {
       const sources = document.createElement("details");
       sources.className = "sources";
       const summary = document.createElement("summary");
       summary.textContent = "参考来源 · " + m.sources.length;
       sources.append(summary);
-      for (const [i, source] of m.sources.slice(0, 5).entries()) {
+      for (const [i, source] of m.sources.slice(0, 20).entries()) {
         const url = publicURL(source.url);
         if (!url) continue;
         const link = document.createElement("a");
@@ -315,7 +374,9 @@ function render() {
             .writeText(cleanAnswer(m.content))
             .then(() => toast("已复制"))
             .catch(() => toast("复制失败，请手动选择文字"));
-        actions.append(copy);
+        actions.append(copy, actionButton("在画布中查看","canvas",()=>canvas.show(id+"/"+index+"/answer", {
+          format:"answer",title:"回答",content:node.renderedContent,body,draft:busy && index===messages.length-1
+        }),true));
       }
       if (m.picture) {
         const download = document.createElement("a");
@@ -327,15 +388,12 @@ function render() {
       if (index === messages.length - 1 && !busy) {
         const retry = document.createElement("button");
         retry.innerHTML = icon("refresh") + "<span>重新生成</span>";
-        retry.onclick = () => {
-          messages.pop();
-          generate(true);
-        };
+        retry.onclick = () => generate(true);
         actions.append(retry);
       }
       node.append(actions);
     }
-    root.append(node);
+    if (prior) prior.replaceWith(node); else root.append(node);
   }
 }
 function paintHistory() {
@@ -370,7 +428,10 @@ function paintHistory() {
       try {
         const b = await (await api("/api/history/" + h.id)).json();
         if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch) return;
+        canvas.reset(); editing?.cancel();
+        input.value = ""; input.style.height = "auto";
         id = h.id;
+        revisions.set(id,b.revision ?? h.updated);
         messages = b.messages;
         modelSelect.value = b.model;
         setMode(b.mode);
@@ -390,6 +451,7 @@ function paintHistory() {
     del.ariaLabel = "删除 " + h.title;
     del.onclick = async () => {
       if (busy || !confirm("删除这段对话？此操作无法撤销。")) return;
+      await pendingSave;
       try {
         await api("/api/history/" + h.id, { method: "DELETE" });
         if (id === h.id) reset();
@@ -420,16 +482,31 @@ async function refreshHistory() {
 }
 async function save() {
   if (!user || !messages.length) return;
-  const title = (messages[0].display || messages[0].content).slice(0, 36);
-  try {
-    await api("/api/history/" + id, {
-      method: "PUT",
-      body: JSON.stringify({ title, messages, mode, model: modelSelect.value }),
-    });
-    await refreshHistory();
-  } catch (e) {
-    showNotice("历史记录未保存：" + e.message);
+  const conversation=id, epoch=authEpoch;
+  const record = {title:promptText(messages[0]).slice(0,36), messages, mode, model:modelSelect.value};
+  const snapshot = JSON.stringify(record);
+  async function persist() {
+    if (epoch!==authEpoch || !user) return;
+    const body = JSON.parse(snapshot);
+    const write = async (target,revision) => (await api("/api/history/"+target,{
+      method:"PUT", body:JSON.stringify({...body,revision})
+    })).json();
+    try {
+      let target=conversation, result;
+      try { result=await write(target,revisions.get(target) ?? null); }
+      catch (e) {
+        if (e.status!==409) throw e;
+        target=crypto.randomUUID(); result=await write(target,null);
+        if (id===conversation && epoch===authEpoch) {
+          id=target; toast("另一窗口已变更原对话，本次回答已另存。");
+        }
+      }
+      revisions.set(target,result.revision);
+      if (epoch===authEpoch) await refreshHistory();
+    } catch(e) { if (epoch===authEpoch && id===conversation) showNotice("历史记录未保存："+e.message); }
   }
+  pendingSave = pendingSave.then(persist,persist);
+  await pendingSave;
 }
 function account() {
   $("#session-status").textContent = user ? "账户已连接" : "临时对话";
@@ -443,12 +520,30 @@ function account() {
     ? "对话自动保存到你的账户。"
     : "游客对话不会保存，刷新即清空。";
 }
+async function siteChallenge(action) {
+  if (!sitekey) sitekey=(await (await api("/api/me")).json()).turnstileSitekey;
+  return challenge(action,sitekey);
+}
+async function verifyGuest() {
+  if (verifying) throw new Error("请先完成验证。");
+  verifying=true;
+  try {
+    const token=await siteChallenge("guest_chat");
+    const pass=await (await api("/api/guest/verify",{method:"POST",body:JSON.stringify({turnstileToken:token})})).json();
+    guestExpires=pass.expires;
+  } finally { verifying=false; }
+}
 async function generate(retry = false) {
-  if (busy || loadingFile) return;
+  if (busy || loadingFile || verifying) return;
   if (mode === "image" && !user) { $("#login-dialog").showModal(); return; }
   historyRequestEpoch++;
   const text = input.value.trim();
   if (!retry && !text && !attachment) return;
+  if (!user && mode==="chat" && guestExpires < Date.now()+1000) {
+    try { await verifyGuest(); } catch(e) { showNotice(e.message); return; }
+  }
+  editing?.cancel();
+  if (retry && messages.at(-1)?.role === "assistant") messages.pop();
   showNotice();
   if (!retry) {
     let content = text || "请总结这份文件的内容。";
@@ -511,6 +606,8 @@ async function generate(retry = false) {
         body: JSON.stringify({
           model: selected.id,
           search: useSearch,
+          searchProgress: true,
+          conversationId: id,
           searchEngine: $("#search-engine").value,
           effort: $("#effort").value,
           format: $("#file-format").value,
@@ -548,6 +645,11 @@ async function generate(retry = false) {
           throw new Error(
             obj.error?.message || obj.error || "模型生成中断，请重试。",
           );
+        if (obj.activity) {
+          const {stage,round,count}=obj.activity;
+          response.activity=stage==="search" ? (round===1?"正在联网搜索…":"正在补充搜索 · 第 "+round+" 轮…") :
+            stage==="synthesis" ? "正在整理 "+count+" 个来源…" : stage==="direct" ? "无需联网，正在回答…" : "正在判断是否需要联网…";
+        }
         response.content += extractText(obj);
         if (Array.isArray(obj.sources)) response.sources = obj.sources;
         if (obj.warning) showNotice(String(obj.warning));
@@ -576,7 +678,7 @@ async function generate(retry = false) {
         if (Date.now() - lastPaint > 100) {
           const near =
             scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 150;
-          render();
+          render(true);
           if (near) scrollEnd();
           lastPaint = Date.now();
         }
@@ -592,14 +694,18 @@ async function generate(retry = false) {
         controller.signal.reason === "timeout"
           ? "等待超时，请重试或切换模型。"
           : "已停止生成。";
-    } else response.error = e.message;
+    } else {
+      if (e.status===428) guestExpires=0;
+      response.error=e.message;
+    }
   } finally {
     clearTimeout(timeout);
     busy = false;
     controller = null;
     enable();
     render();
-    scrollEnd();
+    if (scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 180) scrollEnd();
+    delete response.activity;
     await save();
   }
 }
@@ -764,6 +870,7 @@ $("#login-form").onsubmit = async (e) => {
   historyListEpoch++;
   try {
     const data = Object.fromEntries(new FormData(form));
+    data.turnstileToken=await siteChallenge("login");
     const b = await (
       await api("/api/login", { method: "POST", body: JSON.stringify(data) })
     ).json();
@@ -791,6 +898,7 @@ $("#logout").onclick = async () => {
     await api("/api/logout", { method: "POST", body: "{}" });
     if (auth !== authEpoch) return;
     user = null;
+    revisions.clear();
     useSearch = false;
     $("#web-search").setAttribute("aria-pressed", "false");
     modelSelect.value = MODELS[0].id;
@@ -855,7 +963,7 @@ async function init() {
   // The composer must remain usable even when session discovery is slow or
   // superseded by an unsuccessful login attempt.
   modelSelect.replaceChildren(...models.map((m) => new Option(m.name, m.id)));
-  void modelHub.refresh();
+  // Session discovery determines which model catalog to load.
   setMode(
     new URL(location.href).searchParams.get("mode") === "image"
       ? "image"
@@ -865,6 +973,7 @@ async function init() {
     const b = await (await api("/api/me")).json();
     if (auth !== authEpoch) return;
     user = b.email;
+    sitekey=b.turnstileSitekey; guestExpires=b.guestExpires||0;
     models = b.models;
     $("#region-note").hidden = !b.restricted;
   } catch {
@@ -917,7 +1026,7 @@ $("#web-search").onclick = () => {
   useSearch = !useSearch;
   $("#web-search").setAttribute("aria-pressed", String(useSearch));
   $("#search-engine").disabled = !useSearch;
-  toast(useSearch ? "已开启联网搜索 · 使用站点付费余额" : "已关闭联网搜索");
+  toast(useSearch ? "已允许按需联网，实际搜索时使用站点余额" : "已关闭联网搜索");
 };
 matchMedia("(max-width:760px)").addEventListener("change", () =>
   sidebar(false),

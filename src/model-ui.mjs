@@ -58,8 +58,8 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
   function open() {
     if (getBusy()) return;
     openSidebar(false);
-    render();
     $("#model-picker").hidden = false;
+    render();
     $("#model-trigger").setAttribute("aria-expanded", "true");
     position();
     $("#model-search").focus();
@@ -92,7 +92,8 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     $("#model-count").textContent = String(models.length);
     $("#model-login").hidden = !!getUser();
     $("#model-keys").hidden = !getUser();
-    $("#web-search").title = getUser() ? "联网搜索 · 消耗站点付费余额" : "登录后使用联网搜索";
+    $("#web-search").title = getUser() ? "允许模型按需联网 · 初次最多 5 条，可补查至 20 条" : "登录后使用联网搜索";
+    if ($("#model-picker").hidden) return;
     const filter = $("#provider-filter"), previous = filter.value;
     const allProviders = [...new Set(models.map(modelProvider))];
     const authors = [...new Set(models.filter(m=>modelProvider(m)!=="cloudflare").map(vendor))];
@@ -111,7 +112,7 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
       (filter.value === "all" || "route:"+modelProvider(m) === filter.value || "vendor:"+vendor(m) === filter.value) &&
       (!query || [m.name,m.id,m.note,names[modelProvider(m)],vendor(m)].join(" ").toLowerCase().includes(query)));
     $("#model-results").textContent = `${filtered.length} 个模型${query ? "符合搜索" : ""} · ${getUser() ? "选择后开始对话" : "付费模型与 BYOK 需登录"}`;
-    const root = $("#model-options"); root.replaceChildren();
+    const root = document.createDocumentFragment();
     if (!filtered.length) {
       const empty = document.createElement("div"); empty.className = "model-empty";
       empty.textContent = "没有找到匹配的模型。试试其他名称或切换筛选。"; root.append(empty);
@@ -139,6 +140,7 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
       };
       root.append(option);
     }
+    $("#model-options").replaceChildren(root);
     paintStatus();
   }
   function paintStatus() {

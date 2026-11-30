@@ -5,3 +5,5 @@ CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, data TEXT NOT NULL, creat
 CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS daily_usage (key TEXT PRIMARY KEY, used INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS byok_keys (owner TEXT NOT NULL, provider TEXT NOT NULL, ciphertext TEXT NOT NULL, iv TEXT NOT NULL, mask TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(owner, provider));
+CREATE TABLE IF NOT EXISTS model_connections (id TEXT PRIMARY KEY, owner TEXT NOT NULL, config TEXT NOT NULL, ciphertext TEXT NOT NULL, iv TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS model_connections_owner ON model_connections(owner,id);

@@ -52,8 +52,8 @@ async function publicCatalog(force) {
   return publicPending;
 }
 
-async function nativeCatalog(env, owner, provider, force, signal) {
-  const credential = await getKey(env, owner, provider);
+async function nativeCatalog(env, owner, provider, force, signal, savedCredential) {
+  const credential = savedCredential || await getKey(env, owner, provider);
   const id = JSON.stringify([owner, provider, credential.updatedAt]);
   const prior = privateCatalogs.get(id);
   if (!force && prior && Date.now() - prior.updatedAt < TTL) return prior.models;
@@ -113,7 +113,7 @@ export async function resolveRemoteModel(env, owner, id, signal) {
   const credential = await getKey(env, owner, parsed.provider);
   const models = parsed.provider === "openrouter"
     ? (await publicCatalog(false)).models
-    : await nativeCatalog(env, owner, parsed.provider, false, signal);
+    : await nativeCatalog(env, owner, parsed.provider, false, signal, credential);
   const model = models.find((m) => m.id === id);
   if (!model) throw Object.assign(new Error("该模型已下线或当前密钥没有访问权限，请刷新模型目录。"), { status: 400 });
   return { model, key: credential.key };

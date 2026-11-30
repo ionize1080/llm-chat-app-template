@@ -97,5 +97,9 @@ export async function readJSON(request, max = 2000000) {
     data.set(c, p);
     p += c.length;
   }
-  return JSON.parse(new TextDecoder().decode(data));
+  try {
+    const parsed=JSON.parse(new TextDecoder().decode(data));
+    if (!parsed || typeof parsed!=="object" || Array.isArray(parsed)) throw new Error();
+    return parsed;
+  } catch { throw Object.assign(new Error("请求 JSON 格式不正确。"),{status:400}); }
 }

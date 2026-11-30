@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import assert from "node:assert/strict";
 import { MODELS, extractText } from "../src/shared.mjs";
 const base = process.argv[2];
-if (!base?.startsWith("https://")) throw new Error("Pass the test origin");
+assert.equal(base,"https://llm.veaix.com","Live credentials are scoped to the production hostname");
 const credentials = JSON.parse(
   await fs.readFile(new URL("../.credentials.json", import.meta.url)),
 );
@@ -22,7 +22,7 @@ for (const body of [
   assert.equal((await post("/api/chat", { ...body, messages })).status, 403);
 }
 console.log("Guest search + paid model denied: OK");
-const login = await post("/api/login", credentials);
+const login = await post("/api/login", {...credentials,turnstileToken:process.env.VEAIX_LOGIN_CHALLENGE});
 assert.equal(login.status, 200);
 const cookie = login.headers.get("set-cookie").split(";")[0];
 try {

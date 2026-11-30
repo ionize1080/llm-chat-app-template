@@ -17,6 +17,13 @@ const req = (path, body, cf = { country: "CN" }) => {
   return r;
 };
 const rate = { limit: async () => ({ success: true }) };
+const {guestPass}=await import("../src/turnstile.mjs");
+async function verifiedFetch(request,env) {
+  env.TURNSTILE_SECRET="test-only-turnstile";
+  const {cookie}=await guestPass(request,env);
+  request.headers.set("cookie",cookie.split(";")[0]);
+  return worker.fetch(request,env);
+}
 test("region spoofing cannot disable CN rules", () => {
   const r = req("/api/chat?region=US", {}, { country: "CN" });
   r.headers.set("X-Force-Region", "US");
@@ -39,7 +46,7 @@ test("guest history is inaccessible", async () => {
 });
 test("CN forbidden text does not invoke inference", async () => {
   let calls = 0;
-  const r = await worker.fetch(
+  const r = await verifiedFetch(
     req("/api/chat", { messages: [{ role: "user", content: "赌博" }] }),
     {
       RATE: rate,
@@ -64,7 +71,7 @@ test("client system prompts rejected", async () => {
 });
 test("CN semantic moderation fails closed on ambiguous result", async () => {
   let calls = 0;
-  const r = await worker.fetch(
+  const r = await verifiedFetch(
     req("/api/chat", { messages: [{ role: "user", content: "讲个故事" }] }),
     {
       RATE: rate,
@@ -81,7 +88,7 @@ test("CN semantic moderation fails closed on ambiguous result", async () => {
 });
 test("CN moderation failure never calls generation", async () => {
   let calls = 0;
-  const r = await worker.fetch(
+  const r = await verifiedFetch(
     req("/api/chat", { messages: [{ role: "user", content: "讲个故事" }] }),
     {
       RATE: rate,
@@ -111,7 +118,7 @@ test("guest image generation is denied before moderation or inference", async ()
 });
 test("untrusted images are classified before CN generation", async () => {
   const calls = [];
-  const r = await worker.fetch(
+  const r = await verifiedFetch(
     req("/api/chat", {
       model: "@cf/google/gemma-4-26b-a4b-it",
       messages: [
@@ -295,6 +302,8 @@ test("search excludes attachments and returns verifiable source metadata", async
           });
         },
         run: async (m, p) => {
+          if (p.messages[0].content.startsWith("Decide whether")) return {response:JSON.stringify({search:true,query:"Cloudflare"})};
+          if (p.messages[0].content.startsWith("Review the")) return {response:JSON.stringify({ids:[0]})};
           generation = p;
           return {
             response: "Workers [1](https://developers.cloudflare.com/workers/)",
@@ -330,7 +339,11 @@ test("CN output moderation blocks both answer and attached sources", async () =>
               },
             ],
           }),
-        run: async () => ({ response: ++calls === 3 ? "赌博" : "ALLOW" }),
+        run: async (_,p) => {
+          if (p.messages[0].content.startsWith("Decide whether")) return {response:'{"search":true,"query":"咖啡"}'};
+          if (p.messages[0].content.startsWith("Review the")) return {response:'{"ids":[0]}'};
+          return {response:++calls === 2 ? "BLOCK" : "ALLOW"};
+        },
       },
     },
   );
@@ -364,10 +377,11 @@ test("query planner uses free inference, excludes attachments and refines long q
       AI_GATEWAY_ID: "veaix-chat",
       AI: {
         run: async (m, p, o) => {
+          if (p.messages[0].content.startsWith("Review the")) return {response:'{"ids":[]}'};
           planner = { m, p, o };
           return {
             response:
-              '{"query":"Cloudflare Workers site:developers.cloudflare.com"}',
+              '{"search":true,"query":"Cloudflare Workers site:developers.cloudflare.com"}',
           };
         },
         websearch: async (p) => {
@@ -391,7 +405,7 @@ test("CN rewritten queries are screened before search", async () => {
         {
           DB,
           AI: {
-            run: async () => ({ response: '{"query":"赌博"}' }),
+            run: async () => ({ response: '{"search":true,"query":"赌博"}' }),
             websearch: async () => {
               searches++;
             },

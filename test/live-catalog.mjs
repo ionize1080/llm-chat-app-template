@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 
 export async function verifyDeployment(base, credentials) {
   const origin = new URL(base).origin;
+  assert.equal(origin,"https://llm.veaix.com");
   let cookie = "";
   const call = (path, method = "GET", body, authenticated = false) => fetch(origin + path, {
     method,
@@ -26,7 +27,7 @@ export async function verifyDeployment(base, credentials) {
   assert.equal((await call("/api/chat", "POST", {
     model: external[0].id, messages: [{ role: "user", content: "Synthetic access-control probe" }],
   })).status, 403);
-  const login = await call("/api/login", "POST", credentials);
+  const login = await call("/api/login", "POST", {...credentials,turnstileToken:process.env.VEAIX_LOGIN_CHALLENGE});
   assert.equal(login.status, 200, "Existing account must still sign in");
   const setCookie = login.headers.get("set-cookie");
   assert.match(setCookie, /HttpOnly/); assert.match(setCookie, /Secure/);

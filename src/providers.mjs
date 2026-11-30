@@ -291,7 +291,7 @@ async function* sseEvents(body, onReader, onActivity) {
   const reader = body.getReader();
   onReader(reader);
   const decoder = new TextDecoder();
-  let pending = "", lines = [];
+  let pending = "", lines = [], eventLength = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -302,9 +302,13 @@ async function* sseEvents(body, onReader, onActivity) {
       while ((end = pending.indexOf("\n")) >= 0) {
         const line = pending.slice(0, end).replace(/\r$/, ""); pending = pending.slice(end + 1);
         if (line === "") {
-          if (lines.length) { yield lines.join("\n"); lines = []; }
-        } else if (line.startsWith("data:")) lines.push(line.slice(5).replace(/^ /, ""));
-        if (lines.join("").length > 1000000) throw issue("服务商流式数据异常。", 502);
+          if (lines.length) { yield lines.join("\n"); lines = []; eventLength=0; }
+        } else if (line.startsWith("data:")) {
+          const part = line.slice(5).replace(/^ /, "");
+          eventLength += part.length + 1;
+          if (eventLength > 1000000) throw issue("服务商流式数据异常。",502);
+          lines.push(part);
+        }
       }
       if (done) {
         if (pending.startsWith("data:")) lines.push(pending.slice(5).replace(/^ /, "").replace(/\r$/, ""));
@@ -313,6 +317,18 @@ async function* sseEvents(body, onReader, onActivity) {
       }
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+}
+function logPromptUsage(data,scope,type) {
+  const usage=data.usage || data.response?.usage || data.message?.usage || data.usageMetadata;
+  if (!usage || scope.usageLogged) return;
+  const cached=usage.prompt_tokens_details?.cached_tokens ?? usage.input_tokens_details?.cached_tokens ??
+    usage.cache_read_input_tokens ?? usage.cachedContentTokenCount;
+  if (!Number.isSafeInteger(cached) || cached<0) return;
+  const input=type==="anthropic" ? (usage.input_tokens||0)+(usage.cache_creation_input_tokens||0)+cached :
+    usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount;
+  if (!Number.isSafeInteger(input) || input<cached) return;
+  scope.usageLogged=true;
+  console.info({event:"prompt_cache_usage",protocol:type,model:scope.model,inputTokens:input,cachedTokens:cached});
 }
 function normalizedStream(body, type, scope) {
   let upstreamReader;
@@ -338,6 +354,7 @@ function normalizedStream(body, type, scope) {
             : type === "anthropic" ? data.type === "message_stop"
             : type === "google" ? Boolean(data.candidates?.[0]?.finishReason)
             : Boolean(data.choices?.[0]?.finish_reason);
+          logPromptUsage(data,scope,type);
           const text = parsedText(data, type, true);
           if (text) { anyText = true; controller.enqueue(packet({ response: text })); }
           if (isTruncated(data, type)) console.info({event:"model_output_limit",protocol:type,model:scope.model,requestedOutputTokens:scope.cap});
@@ -355,13 +372,18 @@ function normalizedStream(body, type, scope) {
     async cancel() { finished = true; scope.cancel(); scope.cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {}); },
   });
 }
-export async function runProvider(model, key, messages, { stream = true, signal, effort } = {}) {
+export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity } = {}) {
   providerInfo(model.provider);
   if (typeof key !== "string" || !key) throw issue("请先配置此服务商的 API Key。", 400);
   if (typeof model.sourceModel !== "string" || /[\x00-\x1f?#\\]/.test(model.sourceModel) || model.sourceModel.includes("..")) throw issue("模型标识无效。", 400);
   const headers = headersFor(model.provider, key);
   const { endpoint, type, body } = payloadFor(model, messages, stream);
   if (model.customEndpoint && type === "anthropic") headers["anthropic-version"] = "2023-06-01";
+  if (!model.customEndpoint && messages.length >= 3 &&
+      (type === "anthropic" || (model.provider === "openrouter" && model.sourceModel.startsWith("anthropic/claude-")))) {
+    body.cache_control = {type:"ephemeral"};
+  }
+  if (type === "responses" && affinity) body.prompt_cache_key = affinity;
   applyEffort(body, model, effort, type);
   const scope = requestScope(signal);
   scope.model = model.customEndpoint ? "custom" : model.sourceModel;
@@ -380,6 +402,7 @@ export async function runProvider(model, key, messages, { stream = true, signal,
       return new Response(normalizedStream(response.body, type, scope), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
     }
     const data = await boundedJSON(response, 16000000);
+    logPromptUsage(data,scope,type);
     const text = parsedText(data, type, false);
     if (!text) throw issue("模型未返回文本，请重试或切换模型。", 502);
     const result = { response: text, ...(isTruncated(data, type) ? { warning: "回答已达到本次输出长度上限，可继续追问。" } : {}) };

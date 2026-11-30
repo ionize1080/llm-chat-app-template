@@ -1,0 +1,51 @@
+import { publicURL } from "./search.mjs";
+import { MODELS } from "./shared.mjs";
+import { parseRemoteModel } from "./catalog.mjs";
+
+const uploaded = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const generated = /^\/api\/media\/[a-f0-9-]{36}$/;
+const short = (value,max) => typeof value === "string" ? value.slice(0,max) : "";
+export function historyRecord(body) {
+  if (!Array.isArray(body?.messages) || body.messages.length > 200) throw new Error("历史记录格式错误");
+  const messages = body.messages.map(m => {
+    if (!m || !["user","assistant"].includes(m.role) || typeof m.content !== "string") throw new Error("历史记录消息格式错误");
+    const message = {role:m.role,content:m.content};
+    if (m.role === "user") {
+      if (typeof m.display === "string") message.display = m.display;
+      if (m.file) message.file = short(m.file,255);
+      if (typeof m.image === "string" && uploaded.test(m.image)) message.image = m.image;
+    } else {
+      if (m.model) message.model = short(m.model,256);
+      if (m.error) message.error = short(m.error,600);
+      if (m.search === true) message.search = true;
+      if (typeof m.picture === "string" && (generated.test(m.picture) || uploaded.test(m.picture))) message.picture = m.picture;
+      if (Array.isArray(m.sources)) message.sources = m.sources.slice(0,20).flatMap(s => {
+        const url = publicURL(s?.url);
+        return url ? [{title:short(s.title,180),url,engine:short(s.engine,20)}] : [];
+      });
+    }
+    return message;
+  });
+  const model = short(body.model,300);
+  return {title:short(body.title,80) || "新对话", messages, mode:body.mode==="image"?"image":"chat",
+    model:MODELS.some(m=>m.id===model) || parseRemoteModel(model) || /^custom:[a-f0-9-]{36}:/.test(model) ? model : MODELS[0].id};
+}
+
+export async function saveRecord(db,id,record,revision) {
+  const now = Date.now(), data = JSON.stringify(record);
+  let query;
+  if (revision === null) {
+    query=db.prepare("INSERT INTO conversations(id,title,data,updated) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING updated")
+      .bind(id,record.title,data,now);
+  } else if (Number.isSafeInteger(revision)) {
+    query=db.prepare("UPDATE conversations SET title=?,data=?,updated=max(updated+1,?) WHERE id=? AND updated=? RETURNING updated")
+      .bind(record.title,data,now,id,revision);
+  } else if (revision === undefined) {
+    // Older clients did not send a revision.
+    query=db.prepare("INSERT INTO conversations(id,title,data,updated) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data,updated=max(conversations.updated+1,excluded.updated) RETURNING updated")
+      .bind(id,record.title,data,now);
+  } else throw new Error("历史记录版本格式错误");
+  const row = await query.first();
+  if (!row) throw Object.assign(new Error("其他窗口已修改或删除这段对话。"),{status:409});
+  return row.updated;
+}

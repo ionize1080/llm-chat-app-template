@@ -30,7 +30,8 @@ export function initConnections({api, refresh, getUser, toast}) {
     if(busy || !getUser())return;
     const turn=epoch;
     const input=Object.fromEntries(new FormData(form));
-    input.id=picker.value;input.metadata=metadata.filter(m=>input.models.split(/[\s,，]+/).includes(m.id));
+    const enabled = new Set(input.models.split(/[\s,，]+/));
+    input.id=picker.value;input.metadata=metadata.filter(m=>enabled.has(m.id));
     const buttons=[...form.querySelectorAll("button,select,input,textarea")];
     busy=true;buttons.forEach(el=>el.disabled=true);
     try{
@@ -42,7 +43,7 @@ export function initConnections({api, refresh, getUser, toast}) {
       }else{
         const result=await (await api("/api/connections",{method:mode==="save"?"PUT":"DELETE",body:JSON.stringify(mode==="save"?input:{id:input.id})})).json();
         if(turn!==epoch)return;
-        await load(result.id||"");await refresh(true);status.textContent=mode==="save"?"已保存，可在模型库选择。":"已移除。";
+        await load(result.id||"");await refresh();if (turn===epoch) status.textContent=mode==="save"?"已保存，可在模型库选择。":"已移除。";
       }
     }catch(e){if(turn===epoch)status.textContent=e.message;}
     finally{busy=false;buttons.forEach(el=>el.disabled=false);}

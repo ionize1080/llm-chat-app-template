@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import assert from "node:assert/strict";
 import { MODELS } from "../src/shared.mjs";
 const base = process.argv[2];
-if (!base) throw new Error("Pass test deployment URL");
+assert.equal(base,"https://llm.veaix.com","Live credentials are scoped to the production hostname");
 const credentials = JSON.parse(await fs.readFile(".credentials.json", "utf8"));
 let cookie = "";
 async function call(path, method = "GET", body, auth = false) {
@@ -20,10 +20,10 @@ async function call(path, method = "GET", body, auth = false) {
 assert.equal((await call("/api/history")).status, 401);
 const bad = await call("/api/login", "POST", {
   email: "other@example.com",
-  password: credentials.password,
+  password: "invalid",
 });
-assert.equal(bad.status, 401);
-const login = await call("/api/login", "POST", credentials);
+assert.equal(bad.status, 428);
+const login = await call("/api/login", "POST", {...credentials,turnstileToken:process.env.VEAIX_LOGIN_CHALLENGE});
 assert.equal(login.status, 200, await login.clone().text());
 cookie = login.headers.get("set-cookie").split(";")[0];
 assert.match(login.headers.get("set-cookie"), /HttpOnly/);
@@ -57,7 +57,7 @@ for (const m of MODELS) {
   const r = await call("/api/chat", "POST", {
     model: m.id,
     messages: [{ role: "user", content: "只回复一句中文问候，不要思考过程。" }],
-  });
+  },true);
   const text = await r.text();
   assert.equal(r.status, 200, text);
   assert.match(text, /data:/);
@@ -67,21 +67,20 @@ for (const m of MODELS) {
 }
 const image = await call("/api/image", "POST", {
   prompt: "A single green leaf on a white background, minimal photograph",
-});
-const imageBody = await image.json();
-assert.equal(image.status, 200, JSON.stringify(imageBody));
-assert.match(imageBody.url, /^data:image\/jpeg/);
-await fs.writeFile(
-  "test-output/generated.jpg",
-  Buffer.from(imageBody.url.split(",")[1], "base64"),
-);
-console.log("PASS image generation", imageBody.url.length);
+},true);
+assert.equal(image.status,200);
+const {url}=await image.json();
+let picture=url;
+if (/^\/api\/media\/[a-f0-9-]{36}$/.test(url)) {
+  const media=await call(url,"GET",undefined,true);
+  assert.equal(media.status,200);
+  picture="data:image/jpeg;base64,"+Buffer.from(await media.arrayBuffer()).toString("base64");
+}
+assert.match(picture,/^data:image\/jpeg;base64,/);
 const vision = await call("/api/chat", "POST", {
   model: MODELS[1].id,
-  messages: [
-    { role: "user", content: "用一句话描述这张图片。", image: imageBody.url },
-  ],
-});
+  messages: [{role:"user",content:"用一句话描述这张图片。",image:picture}],
+},true);
 const visionText = await vision.text();
 assert.equal(vision.status, 200, visionText);
 await fs.writeFile("test-output/vision.sse", visionText);
