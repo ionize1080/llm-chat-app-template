@@ -252,6 +252,9 @@ function render(streaming = false) {
       m.role === "user"
         ? "你"
         : `<span class="badge">VEAIX</span> ${escape(m.model || "")}`;
+    if (m.role==="assistant" && m.search && m.searched===false) {
+      const status=document.createElement("small");status.textContent="本轮未联网";meta.append(status);
+    }
     const body = document.createElement("div");
     body.className = "body";
     if (m.role === "user") {
@@ -647,6 +650,7 @@ async function generate(retry = false) {
           );
         if (obj.activity) {
           const {stage,round,count}=obj.activity;
+          if (stage!=="plan") response.searched=stage!=="direct";
           response.activity=stage==="search" ? (round===1?"正在联网搜索…":"正在补充搜索 · 第 "+round+" 轮…") :
             stage==="synthesis" ? "正在整理 "+count+" 个来源…" : stage==="direct" ? "无需联网，正在回答…" : "正在判断是否需要联网…";
         }

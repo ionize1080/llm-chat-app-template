@@ -30,6 +30,14 @@ test("the model can answer directly without reserving or calling a search provid
   assert.deepEqual(await webSearch(env,"润色这段话",false),{searched:false,sources:[]});
 });
 
+test("explicit retrieval inside a document-writing request takes precedence and an opt-out makes no call",async()=>{
+  let calls=0;
+  const env=environment(async()=>{calls++;return Response.json({items:[paper]});},()=>({ids:[0]}),()=>true,{search:false});
+  const brief=await webSearch(env,"请查 Cloudflare 官方文档确认令牌有效期，做一份 Word 便签。",false);
+  assert(brief.searched);assert.equal(brief.sources.length,1);
+  assert.equal((await webSearch(env,"不要联网，请查一下给定段落里的拼写。",false)).searched,false);
+  assert.equal(calls,1);
+});
 test("additional evidence is requested only for a specific gap and retains source numbering", async () => {
   const calls = [];
   const env = environment(async ({ provider, query,limit }) => {

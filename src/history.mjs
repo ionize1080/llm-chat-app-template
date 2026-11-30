@@ -17,7 +17,10 @@ export function historyRecord(body) {
     } else {
       if (m.model) message.model = short(m.model,256);
       if (m.error) message.error = short(m.error,600);
-      if (m.search === true) message.search = true;
+      if (m.search === true) {
+        message.search = true;
+        if (typeof m.searched === "boolean") message.searched=m.searched;
+      }
       if (typeof m.picture === "string" && (generated.test(m.picture) || uploaded.test(m.picture))) message.picture = m.picture;
       if (Array.isArray(m.sources)) message.sources = m.sources.slice(0,20).flatMap(s => {
         const url = publicURL(s?.url);

@@ -169,7 +169,10 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
   const channel = single ? engine : "auto";
   const ttl = searchLifetime(question);
   const date = new Date().toISOString().slice(0,10);
-  const resultSlot = await cacheSlot(origin, scope, ["answer-evidence",cn,channel,date,normalizeQuery(question),context,hasAttachment], ttl);
+  const optOut = /(?:不要|不用|无需|禁止|别)(?:再|进行)?(?:联网|上网|搜索|检索)|(?:do not|don't|without)\s+(?:browse|search|browsing|searching)/i.test(question);
+  if (optOut) return {searched:false,sources:[]};
+  const explicit = /(?:请|帮我|麻烦|务必|先)(?:先|再|帮我|去|上网|联网|在线|从网上|在网上|到网上|去网上|在官网)*\s*(?:查|搜|检索|核实|核验)|(?:联网|上网)(?:查|搜|核实)|(?:查找|查阅|核对|查证|检索|搜索).{0,20}(?:官网|官方|网页|文档|网站|最新)|^(?:搜索|搜一下|查一下|查找|检索)|\b(?:search (?:the web|online|for)|look up|browse the web|verify (?:online|against)|check the official)\b/i.test(question);
+  const resultSlot = await cacheSlot(origin, scope, ["answer-evidence-v2",cn,channel,date,normalizeQuery(question),context,hasAttachment], ttl);
   signal?.throwIfAborted();
   if (resultSlot.hit) {
     console.log(JSON.stringify({event:"web_search",resultCache:"hit",upstream:0}));
@@ -180,14 +183,13 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
   let query = question.slice(0,300), alternate = "", degraded = false;
   try {
     const plan = await searchJSON(env, planInstructions, JSON.stringify({date,recentConversation:context,hasAttachment,question}), 220);
-    if (plan.search === false) { await resultSlot.put?.(direct); return direct; }
-    if (plan.search !== true) throw new Error("Invalid search decision");
+    if (plan.search === false && !explicit) { await resultSlot.put?.(direct); return direct; }
+    if (!explicit && plan.search !== true) throw new Error("Invalid search decision");
     query = queryText(plan.query) || query;
     alternate = queryText(plan.alternate);
   } catch {
     degraded = true;
-    if (/不(?:要|用|需)(?:联网|上网|搜索)|do not (?:browse|search)|don't (?:browse|search)/i.test(question) ||
-      !/搜索|搜一下|查[找询一]|查证|核实|官网|来源|最新|近期|新闻|目前|走势|实时|今天|价格|search|look up|verify|sources?|latest|today|current|price|https?:\/\//i.test(question)) return direct;
+    if (!explicit && !/搜索|搜一下|查[找询一]|查证|核实|官网|来源|最新|近期|新闻|目前|走势|实时|今天|价格|search|look up|verify|sources?|latest|today|current|price|https?:\/\//i.test(question)) return direct;
   }
 
   const selected = [], seen = new Set(), queries = [];
