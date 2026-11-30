@@ -3,20 +3,20 @@ export function initGenerationOptions() {
   const panel = document.querySelector("#generation-panel");
   const native = typeof panel.hidePopover === "function";
   const viewport = window.visualViewport;
+  const gap = 6, edge = 12;
   const expanded = () => trigger.getAttribute("aria-expanded") === "true";
 
   function position() {
     const anchor = trigger.getBoundingClientRect();
-    const composer = trigger.closest(".composer").getBoundingClientRect();
     const top = viewport?.offsetTop || 0;
     const bottom = top + (viewport?.height || innerHeight);
-    const above = composer.top - top - 20;
-    const below = bottom - anchor.bottom - 20;
+    const above = anchor.top - top - edge - gap;
+    const below = bottom - anchor.bottom - edge - gap;
     const opensAbove = above >= 290 || above >= below;
     panel.style.setProperty("--anchor-x", (anchor.left + anchor.width / 2) + "px");
-    panel.style.top = opensAbove ? "auto" : (anchor.bottom + 8) + "px";
-    panel.style.bottom = opensAbove ? (innerHeight - composer.top + 8) + "px" : "auto";
-    panel.style.maxHeight = Math.max(40, opensAbove ? above : below) + "px";
+    panel.style.top = opensAbove ? "auto" : (anchor.bottom + gap) + "px";
+    panel.style.bottom = opensAbove ? (innerHeight - anchor.top + gap) + "px" : "auto";
+    panel.style.maxHeight = Math.max(0, opensAbove ? above : below) + "px";
     panel.dataset.side = opensAbove ? "above" : "below";
   }
   function state(open) {
@@ -44,6 +44,9 @@ export function initGenerationOptions() {
     if (!trigger.contains(e.target) && !panel.contains(e.target)) close();
   });
   const reposition = () => { if (expanded()) position(); };
+  const resize = new ResizeObserver(reposition);
+  resize.observe(trigger.closest(".composer"));
+  resize.observe(trigger);
   window.addEventListener("resize", reposition);
   viewport?.addEventListener("resize", reposition);
   viewport?.addEventListener("scroll", reposition);

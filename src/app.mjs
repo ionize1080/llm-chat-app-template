@@ -310,7 +310,8 @@ function render(streaming = false) {
       let prose = content;
       for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
       // Keep an HTML entry point with its companion source files for batch export.
-      if (files.some(f=>f.format==="html") && /^ {0,3}(?:`{3,}|~{3,})\S/m.test(prose)) {
+      const pages = files.filter(f=>f.format==="html").length;
+      if (pages > 1 || (pages === 1 && /^ {0,3}(?:`{3,}|~{3,})/m.test(prose))) {
         files = files.filter(f=>f.format!=="html");
         prose = content;
         for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);

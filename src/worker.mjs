@@ -10,6 +10,7 @@ import {
 import { CN_SYSTEM_PROMPT, forbidden } from "./moderation.mjs";
 import { webSearch, searchContext, searchIntent, dailyAllowance, maxSearchResults, normalizeSources } from "./search.mjs";
 import { streamSearchTurn } from "./search-turn.mjs";
+import { lookupTools, lookupFromMessage } from "./search-tool.mjs";
 import { builtinModels, getCatalog, parseRemoteModel, resolveRemoteModel, clearProviderCatalog } from "./catalog.mjs";
 import { listKeys, saveKey, verifyKey, deleteKey, storageAvailable } from "./byok.mjs";
 import { applyEffort } from "./effort.mjs";
@@ -215,9 +216,9 @@ function params(model, messages, cn, stream, sources = [], effort, format, searc
 
   return p;
 }
-function sseText(text, sources = [], warning) {
+function sseText(text, sources = [], warning, lookup) {
   return new Response(
-    `data: ${JSON.stringify({ response: text, sources, warning })}\n\ndata: [DONE]\n\n`,
+    `data: ${JSON.stringify({ response: text, sources, warning, ...(lookup ? {lookup} : {}) })}\n\ndata: [DONE]\n\n`,
     {
       headers: {
         "Content-Type": "text/event-stream",
@@ -330,32 +331,23 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   const citations = sources.map(({title,url,engine}) => ({title,url,engine}));
   if (model.paid && !remote) await dailyAllowance(env, "premium", 100);
   if (remote) await dailyAllowance(env, "byok", 500);
+  const input = params(model.id, messages, cn, !cn, sources, remote ? undefined : b.effort, b.format, guide, draft);
+  if (!remote && allowLookup) input.tools = lookupTools("compatible");
   if (cn) {
     const result = remote ? await runProvider(
-      model, remote.key, params(model.id, messages, true, false, sources, undefined, b.format, guide, draft).messages,
-      { stream: false, signal: request.signal, effort: b.effort, affinity },
-    ) : await env.AI.run(
-      model.id,
-      params(model.id, messages, true, false, sources, b.effort, b.format, guide, draft),
-      options,
-    );
+      model, remote.key, input.messages, {stream:false, signal:request.signal, effort:b.effort, affinity, allowLookup}
+    ) : await env.AI.run(model.id, input, options);
     const answer = cleanAnswer(extractText(result));
-    if (!answer) throw new Error("模型暂时没有返回内容，请重试。");
-    if (
-      forbidden(answer) ||
-      !(await moderate(env, [{ role: "user", content: answer }]))
-    )
+    const lookup = allowLookup && (remote ? result.lookup : lookupFromMessage(result,"compatible"));
+    if (!answer && !lookup) throw new Error("模型暂时没有返回内容，请重试。");
+    if (answer && (forbidden(answer) || !(await moderate(env, [{role:"user",content:answer}]))))
       return sseText(REFUSAL);
-    return sseText(answer, citations, result?.warning);
+    return sseText(answer, citations, result?.warning, lookup);
   }
   const stream = remote ? await runProvider(
-    model, remote.key, params(model.id, messages, false, true, sources, undefined, b.format, guide, draft).messages,
+    model, remote.key, input.messages,
     { stream: true, signal: request.signal, effort: b.effort, affinity, allowLookup },
-  ) : await env.AI.run(
-    model.id,
-    params(model.id, messages, false, true, sources, b.effort, b.format, guide, draft),
-    options,
-  );
+  ) : await env.AI.run(model.id, input, options);
   const body = stream instanceof Response ? stream.body : stream;
   if (body instanceof ReadableStream) {
     const reader = body.getReader();
@@ -391,7 +383,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
       },
     );
   }
-  return sseText(cleanAnswer(extractText(stream)), citations);
+  return sseText(cleanAnswer(extractText(stream)), citations, undefined, allowLookup && lookupFromMessage(stream,"compatible"));
 }
 async function generateImage(request, env, ip, user) {
   if (!user) return json({error:"请登录后使用图片生成。"},403);

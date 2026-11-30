@@ -1,20 +1,18 @@
 import { icon } from "./icons.mjs";
 import { office } from "./artifacts.mjs";
+import { namedSourcePath } from "./file-format.mjs";
 
 const extensions = {javascript:"js",typescript:"ts",python:"py",bash:"sh",shell:"sh",powershell:"ps1",ruby:"rb",rust:"rs",csharp:"cs",cpp:"cpp",kotlin:"kt",markdown:"md",yaml:"yaml",text:"txt",plaintext:"txt"};
 function fileName(label, index, used) {
   const lang = (label.trim().split(/\s+/)[0] || "text").toLowerCase();
-  const proposed = /(?:^|\s)filename=(?:"([^"]+)"|'([^']+)'|([^\s]+))/.exec(label);
-  const path = proposed?.slice(1).find(Boolean);
-  const safe = path && path.length <= 200 && path.split("/").every(part =>
-    part && !/^\.{1,2}$|[ .]$|[<>:"\\|?*\x00-\x1f]|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part));
+  const path = namedSourcePath(label);
   const ext = extensions[lang] || (/^[a-z\d]{1,10}$/.test(lang) ? lang : "txt");
-  let name = safe ? path : "code-" + (index+1) + "." + ext;
+  let name = path || "code-" + (index+1) + "." + ext;
   const split = /^(.*?)(\.[^./]+)?$/.exec(name);
   let suffix = 2;
   while (used.has(name.toLowerCase())) name = split[1] + "-" + suffix++ + (split[2] || "");
   used.add(name.toLowerCase());
-  return {name,label:safe ? name : lang};
+  return {name,label:path ? name : lang};
 }
 function control(action, label, symbol) {
   const button = document.createElement("button");

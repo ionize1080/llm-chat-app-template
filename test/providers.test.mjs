@@ -288,7 +288,7 @@ test("a live Anthropic tool call follows visible text, assembles split arguments
       assert.equal(query,"NLB hours");assert.equal(emitted.filter(p=>p.response).map(p=>p.response).join(""),"先确认。");
       lookedUp=true;return true;
     },emit:p=>emitted.push(p)});
-  assert.equal(passes,2);assert.equal(emitted.filter(p=>p.response).map(p=>p.response).join(""),"先确认。有官方来源。");
+  assert.equal(passes,2);assert.equal(emitted.filter(p=>p.response).map(p=>p.response).join(""),"先确认。\n\n有官方来源。");
   assert.doesNotMatch(JSON.stringify(emitted),/private-upstream-id|lookup|NLB hours|error/);
 });
 
@@ -308,6 +308,20 @@ test("Responses, compatible chat and Gemini tool-only streams normalize to a sin
     events=frames;
     const result=await (await runProvider(provider,"fixture",messages,{allowLookup:true})).text();
     assert.match(result,/"lookup":"hours"/);assert.match(result,/\[DONE\]/);assert.doesNotMatch(result,/"error"/);
+  }
+});
+
+test("continuing after a lookup respects word boundaries and leaves open source fences untouched",async()=>{
+  for(const [prefix,suffix,expected] of [
+    ["Public hours","are listed.","Public hours are listed."],
+    ["~~~js\n// source.","next\n~~~","~~~js\n// source.next\n~~~"],
+    ["先确认。\n\n","下一段。","先确认。\n\n下一段。"]
+  ]) {
+    let pass=0, text="";
+    await streamSearchTurn({signal:new AbortController().signal,canLookup:()=>true,lookup:async()=>true,
+      runModel:async()=>chunks("data: "+JSON.stringify(++pass===1 ? {response:prefix,lookup:"opening hours"} : {response:suffix})+"\n\ndata: [DONE]\n\n"),
+      emit:packet=>{text+=packet.response || "";}});
+    assert.equal(text,expected);
   }
 });
 

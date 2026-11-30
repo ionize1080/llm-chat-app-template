@@ -22,7 +22,7 @@ async function download(file,notify) {
     let blob;
     if (file.format==="html") blob=new Blob([file.content],{type:"text/html;charset=utf-8"});
     else { await office(); blob=file.format==="pptx"?await presentation(file.content,window.PptxGenJS):await documentFile(file.content,window.JSZip); }
-    const url=URL.createObjectURL(blob),a=el("a");a.href=url;a.download=(file.title.replace(/[<>:"/\\|?*\x00-\x1f]/g,"_").slice(0,85)||"VEAIX")+"."+file.format;
+    const url=URL.createObjectURL(blob),a=el("a");a.href=url;a.download=file.filename?.split("/").at(-1) || (file.title.replace(/[<>:"/\\|?*\x00-\x1f]/g,"_").slice(0,85)||"VEAIX")+"."+file.format;
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
   } catch(e) { notify(e.message || "文件生成失败，请重试。"); }
 }

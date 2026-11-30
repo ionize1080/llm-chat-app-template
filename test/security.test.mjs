@@ -215,10 +215,31 @@ test("stable tasks stay direct and explicit opt-out prevents the answering model
   for(const prompt of ["帮我润色这段文字","不要联网，请查一下最近新闻"]) {
     let passes=0;
     const response=await worker.fetch(signedRequest({search:true,searchProgress:true,messages:[{role:"user",content:prompt}]}),{RATE:rate,DB,AI:{
-      run:async(_,p)=>{passes++;assert(!p.messages[0].content.startsWith("Decide whether"));assert.equal(p.messages[0].content.includes("[[web_"),!prompt.startsWith("不要"));return {response:"回答"};},
+      run:async(_,p)=>{passes++;assert(!p.messages[0].content.startsWith("Decide whether"));assert.equal(p.messages[0].content.includes("[[web_"),!prompt.startsWith("不要"));assert.equal(!!p.tools,!prompt.startsWith("不要"));return {response:"回答"};},
       websearch:assert.fail}});
     const out=await response.text();assert(out.includes("回答"));assert(!out.includes('"stage":"search"'));assert.equal(passes,1);
   }
+});
+test("Workers AI exposes the native lookup and consumes its streamed arguments before answering",async()=>{
+  const url="https://www.nhb.gov.sg/acm/";
+  let calls=0, searches=0;
+  const response=await worker.fetch(signedRequest({search:true,searchProgress:true,messages:[{role:"user",content:"介绍这家博物馆并给我它的官方页面"}]}),{RATE:rate,DB,AI:{
+    websearch:async({query})=>{assert.equal(query,"ACM Singapore");searches++;return Response.json({items:[{url,title:"Asian Civilisations Museum"}]});},
+    run:async(_,p)=>{
+      if(p.messages[0].content.startsWith("Review the")) return {response:'{"ids":[0]}'};
+      assert.equal(p.tools[0].function.name,"web_lookup");
+      if(++calls===2) {assert(p.messages.some(m=>m.content.includes(url)));return {choices:[{message:{content:"馆方页面。"}}]};}
+      const frames=[
+        {choices:[{delta:{content:"我来确认。"}}]},
+        {choices:[{delta:{tool_calls:[{index:0,function:{name:"web_lookup",arguments:'{"query":'}}]}}]},
+        {choices:[{delta:{tool_calls:[{index:0,function:{arguments:'"ACM Singapore"}'}}]},finish_reason:"tool_calls"}]}
+      ];
+      return new Response(frames.map(x=>"data: "+JSON.stringify(x)+"\n\n").join("")+"data: [DONE]\n\n").body;
+    }
+  }});
+  const text=await response.text();
+  assert.equal(calls,2);assert.equal(searches,1);assert(text.indexOf("我来确认")<text.indexOf('"stage":"search"'));
+  assert(text.includes("馆方页面。") && text.includes(url));assert(!text.includes("tool_calls"));
 });
 test("unknown models cannot be routed to paid inference", async () => {
   const response = await worker.fetch(

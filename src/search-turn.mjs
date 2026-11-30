@@ -1,5 +1,21 @@
 import { sseEvents } from "./providers.mjs";
 import { extractText, cleanAnswer } from "./shared.mjs";
+import { lookupStreamReader } from "./search-tool.mjs";
+
+function joinDraft(draft, next) {
+  if (!draft || /^\s/.test(next) || /\n[ \t]*\n[ \t]*$/.test(draft)) return next;
+  // A tool can interrupt source code as well as prose. Leave fenced content
+  // byte-for-byte intact; outside it keep a finished sentence on its own line.
+  let open = "";
+  for (const [,marker,info] of draft.matchAll(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/gm)) {
+    if (!open) open = marker;
+    else if (!info.trim() && marker[0] === open[0] && marker.length >= open.length) open = "";
+  }
+  if (open) return next;
+  if (/[.!?。！？][”’"')）]?[ \t]*\n?$/.test(draft)) return (draft.endsWith("\n") ? "\n" : "\n\n") + next;
+  if (/[a-z\d]$/i.test(draft) && /^[a-z\d]/i.test(next)) return " " + next;
+  return next;
+}
 
 // Models can call the native tool or use a per-request marker on text-only
 // gateways. Both paths share the same evidence, budget and user-visible stream.
@@ -14,8 +30,14 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
       ? "You can call web_lookup at any point while answering, including after writing part of the answer. For a request to verify information, cite an official page, or establish changing facts such as current opening hours, get web evidence before making the claim. Use already supplied evidence where it answers the question. A URL from memory is not verification. Prefer the web_lookup tool if available. If the gateway offers no native tool, output the literal " + marker + "PUBLIC SEARCH TERMS]] and wait. Use one concise public query, never private data, uploads or transcripts. Do not announce this mechanism. For ordinary writing, code review, and other stable tasks answer directly."
       : "Finish the answer from the available evidence. Be clear about any facts that could not be verified.";
     const response = await runModel(guide, cleanAnswer(draft), allowed);
+    const readBuiltinLookup = allowed ? lookupStreamReader("compatible") : null;
     let pending = "", request = "", collecting = false, ended = false;
-    const write = async text => { if (text) { draft += text; await emit({response:text}); } };
+    let resuming = !!draft;
+    const write = async text => {
+      if (!text) return;
+      if (resuming) { text = joinDraft(draft,text); resuming = false; }
+      draft += text; await emit({response:text});
+    };
     for await (const packet of sseEvents(response.body)) {
       signal.throwIfAborted();
       if (packet === "[DONE]") { ended = true; break; }
@@ -25,9 +47,10 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
       if (data.warning) await emit({warning:data.warning,truncated:data.truncated});
       if (data.activity?.stage === "model" || data.activity?.stage === "waiting") await emit({activity:data.activity});
       pending += extractText(data);
-      if (typeof data.lookup === "string" && allowed && !collecting) {
+      const nativeLookup = allowed && (data.lookup || readBuiltinLookup(data));
+      if (typeof nativeLookup === "string" && nativeLookup && !collecting) {
         await write(pending); pending = "";
-        collecting = true; request = data.lookup.trim(); break;
+        collecting = true; request = nativeLookup.trim(); break;
       }
       if (!collecting) {
         const start = pending.indexOf(marker);

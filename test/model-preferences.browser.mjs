@@ -277,19 +277,28 @@ async function capture(tab,name) {
 }
 test("options dismiss on outside click, focus and Escape, including nested pickers and mobile placement",async()=>{
   await visit(page);
-  for (const [width,height] of [[1280,850],[360,760],[667,375]]) {
-    await page.setViewportSize({width,height});
-    const trigger=page.locator("#generation-options"), panel=page.locator("#generation-panel");
-    await trigger.click(); await panel.waitFor();
-    const box=await panel.boundingBox();
+  const trigger=page.locator("#generation-options"), panel=page.locator("#generation-panel");
+  async function assertAnchored(width,height) {
+    await panel.evaluate(async el => { await Promise.allSettled(el.getAnimations().map(a=>a.finished)); });
+    const box=await panel.boundingBox(), anchor=await trigger.boundingBox();
     assert(box.x>=0 && box.y>=0 && box.x+box.width<=width+1 && box.y+box.height<=height+1);
+    const gap=await panel.getAttribute("data-side")==="above" ? anchor.y-box.y-box.height : box.y-anchor.y-anchor.height;
+    assert(Math.abs(gap-6)<=1,"Space between the button and the menu was "+gap+"px");
+  }
+  for (const [width,height] of [[1440,708],[1280,850],[360,760],[667,375]]) {
+    await page.setViewportSize({width,height});
+    await trigger.click(); await panel.waitFor();
+    await assertAnchored(width,height);
     await capture(page,"options-"+width);
     const format=page.locator("#file-format");
     await format.click(); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter");
     assert(await panel.isVisible());
     await page.keyboard.press("Escape"); await panel.waitFor({state:"hidden"});
     assert(await trigger.evaluate(el=>el===document.activeElement));
-    await trigger.click(); await page.locator("#input").click(); assert(!await panel.isVisible());
+    await page.locator("#input").fill("多行输入\n".repeat(7));
+    await trigger.click();await assertAnchored(width,height);
+    await page.mouse.click(4,4); assert(!await panel.isVisible());
+    await page.locator("#input").fill("");
     await trigger.click(); await page.locator("#model-trigger").click();
     await page.locator("#model-picker").waitFor();assert(!await panel.isVisible());
     await page.locator("#models-close").click(); await trigger.click();
@@ -367,4 +376,33 @@ test("web permission stays quiet, citations expand, per-file copy and ZIP preser
   await page.getByRole("button",{name:"在画布中查看"}).click();
   await page.locator("#canvas-panel .code-frame").last().getByRole("button",{name:"复制代码"}).click();
   assert.equal((await page.evaluate(()=>navigator.clipboard.readText())).replaceAll("\r\n","\n"),'{ "enabled": true }\n');
+});
+
+test("one HTML file keeps its filename and raw content, and multi-page HTML exports as a complete project",async()=>{
+  await visit(page);await login(page);
+  await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
+  const fence="```", home="  <!doctype html><title>主页</title>\n", faq="<!doctype html><title>常见问题</title>\n";
+  const first=fence+"html filename=src/Home.html\n"+home+fence;
+  const both=first+"\n\n"+fence+"html filename=pages/FAQ.htm\n"+faq+fence;
+  await page.route("**/api/chat",route=>{
+    const prompt=route.request().postDataJSON().messages.at(-1).content;
+    return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:prompt==="单页" ? first : both})+"\n\ndata: [DONE]\n\n"});
+  });
+  const input=page.locator("#input");
+  await input.fill("单页");await input.press("Enter");
+  const card=page.locator("#messages .artifact-card").first();
+  await card.getByRole("button",{name:"复制代码"}).click();
+  assert.equal((await page.evaluate(()=>navigator.clipboard.readText())).replaceAll("\r\n","\n"),home);
+  const single=page.waitForEvent("download");await card.getByRole("button",{name:"下载",exact:true}).click();
+  const file=await single;assert.equal(file.suggestedFilename(),"Home.html");assert.equal(await readFile(await file.path(),"utf8"),home);
+  await input.fill("两页");await input.press("Enter");
+  const body=page.locator("#messages .assistant").last();
+  await body.getByRole("button",{name:"复制全部代码"}).click();
+  assert.equal((await page.evaluate(()=>navigator.clipboard.readText())).replaceAll("\r\n","\n"),"src/Home.html\n"+home+"\npages/FAQ.htm\n"+faq);
+  const all=page.waitForEvent("download");await body.getByRole("button",{name:"下载全部 (.zip)"}).click();
+  const encoded=(await readFile(await (await all).path())).toString("base64");
+  assert.deepEqual(await page.evaluate(async data=>{
+    const zip=await window.JSZip.loadAsync(data,{base64:true});
+    return Promise.all(["src/Home.html","pages/FAQ.htm"].map(path=>zip.file(path).async("string")));
+  },encoded),[home,faq]);
 });
