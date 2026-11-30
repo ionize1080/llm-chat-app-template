@@ -3,7 +3,7 @@ import { artifactCard } from "./artifacts.mjs";
 import { icon } from "./icons.mjs";
 import { initModelHub } from "./model-ui.mjs";
 import DOMPurify from "dompurify";
-import { parseMathMarkdown, renderMathHTML } from "./math-markdown.mjs";
+import { mathConversation, parseMathMarkdown, renderMathHTML } from "./math-markdown.mjs";
 import { MODELS, cleanAnswer, extractText } from "./shared.mjs";
 import { publicURL } from "./search.mjs";
 const $ = (s) => document.querySelector(s);
@@ -195,6 +195,7 @@ function render() {
   document.body.classList.toggle("has-messages", messages.length > 0);
   const root = $("#messages");
   root.replaceChildren();
+  const visibleContent = mathConversation(messages);
   for (const [index, m] of messages.entries()) {
     const node = document.createElement("article");
     node.className = "message " + m.role;
@@ -241,7 +242,7 @@ function render() {
             : "正在思考，稍等片刻…") +
         "</span>";
     } else {
-      const content = cleanAnswer(m.content);
+      const content = cleanAnswer(visibleContent[index]);
       const files = filesIn(content);
       let prose = content;
       for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);

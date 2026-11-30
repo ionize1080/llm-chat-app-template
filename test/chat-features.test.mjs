@@ -7,7 +7,7 @@ import worker from "../src/worker.mjs";
 import { manageConnections, resolveConnection, connectionConfig } from "../src/connections.mjs";
 import { runProvider } from "../src/providers.mjs";
 import { filesIn } from "../src/file-format.mjs";
-import { presentation,documentFile } from "../src/office.mjs";
+import { slides,presentation,documentFile } from "../src/office.mjs";
 
 const request=(path,method,body)=>new Request("https://llm.veaix.com"+path,{method,headers:{origin:"https://llm.veaix.com","content-type":"application/json"},body:body?JSON.stringify(body):undefined});
 test("paid custom chat, image, gateway discovery and management stop before upstream access for guests",async t=>{
@@ -61,11 +61,12 @@ test("closed file blocks round trip into real Office archives with editable Unic
   ctx.window=ctx;ctx.self=ctx;vm.createContext(ctx);
   vm.runInContext(await readFile(new URL("../public/office/pptxgen.bundle.js",import.meta.url),"utf8"),ctx);
   const content="# 测试 & 标题\n## 收入\n- Revenue <100\n- 下一步";
+  assert.equal(slides(content).length,1);
   const fence=String.fromCharCode(96).repeat(3);
   assert.equal(filesIn(fence+"veaix-pptx\n"+content).length,0);
   assert.equal(filesIn(fence+"veaix-pptx\n"+content+"\n"+fence)[0].title,"测试 & 标题");
   assert.equal(filesIn(fence+"html\n<!doctype html><title>预览</title>\n"+fence)[0].format,"html");
-  for(const [blob,path] of [[await documentFile(content,ctx.JSZip),"word/document.xml"],[await presentation(content,ctx.PptxGenJS),"ppt/slides/slide2.xml"]]){
+  for(const [blob,path] of [[await documentFile(content,ctx.JSZip),"word/document.xml"],[await presentation(content,ctx.PptxGenJS),"ppt/slides/slide1.xml"]]){
     const zip=await ctx.JSZip.loadAsync(new Uint8Array(await blob.arrayBuffer()));
     assert(zip.file("[Content_Types].xml"));assert(zip.file("_rels/.rels"));assert.match(await zip.file(path).async("string"),/下一步/);
   }

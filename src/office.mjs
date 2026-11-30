@@ -10,7 +10,11 @@ export function blocks(content) {
 export function slides(content) {
   const pages=[];
   let page;
-  for (const b of blocks(content)) {
+  const outline=blocks(content);
+  // A leading document title labels the deck. A second-level heading starts
+  // a slide, so a one-slide brief does not acquire an extra title slide.
+  if (outline[0]?.kind === "title" && outline[1]?.kind === "heading") outline.shift();
+  for (const b of outline) {
     if (b.kind==="title" || b.kind==="heading" || !page) {
       page={title:b.text,lines:[]}; pages.push(page); continue;
     }

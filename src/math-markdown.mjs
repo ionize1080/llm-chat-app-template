@@ -26,11 +26,18 @@ function mathToken(source, block = false) {
     if (closing < 0 || /[\r\n]/.test(text.slice(1, closing)) ||
         /\s/.test(text[closing - 1]) || /[\d$]/.test(text[closing + 1] || "")) return;
   }
+  // A dangling closer must never consume later Markdown paragraphs.
+  const candidate = text.slice(left.length, closing < 0 ? undefined : closing);
+  const boundary = /\r?\n[ \t]*\r?\n(?=\s*(?:\*\*|#{1,6}\s|[-*>]\s|[\u3400-\u9fff]))/.exec(candidate);
+  if (left !== "$" && boundary) {
+    const raw = source.slice(0, indent + left.length + boundary.index);
+    return {type:block ? "veaixMathBlock" : "veaixMathInline", raw, text:raw, pending:true, display, left, right};
+  }
   if (closing < 0) {
     // Keep explicit, unfinished math literal during streaming. The full source
     // is re-lexed on every paint, so the final delimiter completes it normally.
     return {type: block ? "veaixMathBlock" : "veaixMathInline", raw: source,
-      text: source, pending: true, display};
+      text: source, pending: true, display, left, right};
   }
   const raw = source.slice(0, indent + closing + right.length);
   const tex = text.slice(left.length, closing);
@@ -86,8 +93,13 @@ function protectTablePipes(source) {
 export function parseMathMarkdown(source) {
   const protectedText = protectTablePipes(String(source));
   const math = [];
+  let tail = null;
   const renderer = token => {
-    if (token.pending) return `<span class="math-pending">${htmlEscape(token.text)}</span>`;
+    if (token.pending) {
+      const raw = token.text.replaceAll(protectedText.marker,"|").trimEnd();
+      if (raw && source.trimEnd().endsWith(raw)) tail = {raw,left:token.left,right:token.right};
+      return `<span class="math-pending">${htmlEscape(raw)}</span>`;
+    }
     const index = math.push({tex:token.text.replaceAll(protectedText.marker,"|"),display:token.display}) - 1;
     const tag = token.type === "veaixMathBlock" ? "div" : "span";
     return `<${tag} data-veaix-math="${index}"></${tag}>`;
@@ -99,7 +111,40 @@ export function parseMathMarkdown(source) {
     {name:"veaixMathInline",level:"inline",start(src) { const match = /\$|\\[([]/.exec(src); return match?.index; },
       tokenizer(src) {if (!this.lexer.state.inRawBlock) return mathToken(src,false);},renderer},
   ]});
-  return {html:markdown.parse(protectedText.source).replaceAll(protectedText.marker,"|"),math};
+  return {html:markdown.parse(protectedText.source).replaceAll(protectedText.marker,"|"),math,tail};
+}
+
+// Join only the render view. Copies, exports, history and API messages retain
+// their original contents.
+export function mathConversation(messages) {
+  const views = messages.map(m=>m.content || "");
+  for (let i=2;i<messages.length;i++) {
+    if (messages[i].role !== "assistant" || messages[i-2].role !== "assistant" || messages[i-1].role !== "user" ||
+      !/^(?:请)?(?:继续(?:写|回答|推导|上文)?|接着(?:写|说)|continue|go on)[。.!！\s]*$/i.test(views[i-1].trim())) continue;
+    const previous=views[i-2].trimEnd(), current=views[i];
+    const head=current.split(/\r?\n[ \t]*\r?\n/,1)[0];
+    const startsProse = /^(?:\*\*|#{1,6}\s|[\u3400-\u9fff])/.test(head.trimStart());
+    if ((!/(\$\$|\\\]|\\\))/.test(head) && !startsProse) || !previous) continue;
+    const tail=parseMathMarkdown(previous).tail;
+    if (!tail) continue;
+    let end=head.indexOf(tail.right);
+    while (end>=0 && escapedAt(head,end)) end=head.indexOf(tail.right,end+tail.right.length);
+    if (end<0 && startsProse) {
+      try {
+        katex.renderToString(tail.raw.trimStart().slice(tail.left.length),{throwOnError:true,trust:false,maxExpand:1000,maxSize:20,strict:"ignore"});
+        views[i-2]=previous+tail.right;
+      } catch { /* The original formula itself was cut short. */ }
+    }
+    if (end<0) continue;
+    const fragment=head.slice(0,end);
+    if (fragment.includes(tail.left) || (tail.left===tail.right && !fragment.trim() && head.slice(end+tail.right.length).trim())) continue;
+    const completed=tail.raw.trimStart().slice(tail.left.length)+fragment;
+    try { katex.renderToString(completed,{throwOnError:true,trust:false,maxExpand:1000,maxSize:20,strict:"ignore"}); }
+    catch { continue; }
+    views[i-2]=previous+fragment+tail.right;
+    views[i]=current.slice(end+tail.right.length).trimStart();
+  }
+  return views;
 }
 
 /** Called only after Markdown sanitization; KaTeX itself produces this markup.
