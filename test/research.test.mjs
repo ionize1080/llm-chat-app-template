@@ -61,3 +61,17 @@ test("export formats preserve slide counts, worksheet names, numbers and ordinar
   assert.equal(requestedFormat("生成一个Excel表格"),"xlsx");assert.equal(requestedFormat("制作 Markdown 报告"),"md");
   assert.equal(filesIn("# Ordinary answer").length,0);assert.equal(filesIn("# Report",false,"md")[0].format,"md");
 });
+
+test("three unsuccessful reads try an available source on a different publisher before synthesis",async()=>{
+  const records=Array.from({length:3},(_,n)=>({url:"https://primary.example.org/p"+n,title:"Primary "+n}));
+  const alternative="https://archive.example.org/published-copy";records.push({url:alternative,title:"Published archive"});
+  const visits=[];
+  const result=await researchEvidence({},[user("Verify the public document")],options(),{
+    decide:async(_,p,input)=>{const s=JSON.parse(input);if(!s.candidates)return {query:"public research"};
+      if(s.evidence.some(x=>x.read))return {action:"finish"};const primary=s.candidates.find(n=>n.url.includes("primary.example.org"));
+      return primary?{action:"read",id:primary.id}:{action:"finish"};},
+    lookup:async()=>({sources:records}),
+    read:async(_,url)=>{visits.push(url);return url===alternative?{status:200,content:"Archived public findings of the original study.",finalUrl:url}:{status:404};}
+  });
+  assert.equal(visits.length,4);assert.equal(visits.at(-1),alternative);assert.equal(result.pages,1);
+});

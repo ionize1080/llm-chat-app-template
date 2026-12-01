@@ -407,6 +407,7 @@ dialog small {display:block;font-size:11px;color:var(--muted);line-height:1.8;ma
 .thinking-summary p {border-inline-start:2px solid var(--line);padding-inline-start:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .research-job,.research-settings>div {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .research-job {margin:0 0 8px;color:var(--muted);font-size:13px}.research-job strong {color:var(--text)}
+.research-coverage {flex-basis:100%}
 .research-job button,.research-settings button {border:1px solid var(--line);border-radius:7px;padding:4px 9px;color:var(--text);background:var(--panel)}
 .research-settings {margin:0 0 18px}.research-settings label {font-weight:600}.research-settings>div {margin:6px 0}.research-settings input {width:6em}.research-settings small {display:block;color:var(--muted)}
 .history-row>button:first-child {display:flex;align-items:center;gap:6px}

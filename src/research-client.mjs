@@ -60,6 +60,9 @@ export function initResearchClient({api,context,repaint,refreshHistory,notify,op
     if(activeResearch(job.status))button("暂停研究",()=>control(m,"pause"));
     if(resumableResearch(job.status))button("继续研究",()=>control(m,"resume"));
     if(job.status==="timed_out")button("调整时限",openSettings);
+    if(job.status==="completed" && m.researchState?.count>0 && !m.researchState.pages){
+      const note=document.createElement("small");note.className="research-coverage";note.textContent="报告依据搜索摘要，网页正文未能读取。";box.append(note);
+    }
     return box;
   }
   const input=document.querySelector("#research-minutes"),save=document.querySelector("#research-settings-save"),feedback=document.querySelector("#research-settings-status");

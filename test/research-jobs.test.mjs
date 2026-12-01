@@ -4,7 +4,9 @@ import {DatabaseSync} from "node:sqlite";
 import {readFile} from "node:fs/promises";
 import {randomUUID,generateKeyPairSync,sign} from "node:crypto";
 import {sqliteD1} from "./sqlite-d1.mjs";
-import {createJob,controlJob,jobInput,getJob,jobMinutes,setJobMinutes,hydrateJobs,maintainResearch} from "../src/research-jobs.mjs";
+import {newInvestigation} from "../src/research.mjs";
+import {filesIn} from "../src/file-format.mjs";
+import {pack,createJob,controlJob,jobInput,getJob,jobMinutes,setJobMinutes,hydrateJobs,maintainResearch} from "../src/research-jobs.mjs";
 import {researchUnit} from "../src/research-runner.mjs";
 import {harnessProof,harnessRequest} from "../src/research-harness.mjs";
 const owner="test@example.org";
@@ -75,4 +77,15 @@ test("a lost Oracle lease transfers the saved plan to Workflows, fences stale wo
   assert.equal((await call("advance",next)).accepted,false);assert.equal(f.sent[0].params.generation,2);
   assert.equal((await jobInput(f.DB,f.id,"cursor")).phase,"act");
   let lookups=0;await researchUnit(f.env,f.id,2,0,{lookup:async()=>{lookups++;return {sources:[]}}});assert.equal(lookups,1);
+});
+
+test("search-only coverage stays inside each downloadable file, including a workbook",async t=>{
+  const f=await fixture(t);await f.create();
+  const cursor={...newInvestigation(),phase:"synthesis",searches:1,evidence:[{url:"https://publisher.example.org/study",title:"Record",description:"Search excerpt"}]};
+  f.db.prepare("INSERT INTO research_job_data VALUES(?,'cursor',?)").run(f.id,new Uint8Array(await pack(cursor)));
+  const content="~~~veaix-docx\n# Study\n\nA finding.\n~~~\n\n~~~veaix-xlsx\n# Data\n\n## Counts\n\n| X |\n| --- |\n| 1 |\n~~~";
+  const services={failure:err=>({message:err.message}),answer:async()=>new Response("data: "+JSON.stringify({response:content})+"\n\ndata: [DONE]\n\n")};
+  await researchUnit(f.env,f.id,1,0,services);const row=await f.row();assert.equal(row.status,"completed");
+  const files=filesIn(row.answer,false,"md");assert.deepEqual(files.map(x=>x.format),["docx","xlsx"]);
+  for(const file of files)assert.match(file.content,/source pages could not be read directly/);
 });

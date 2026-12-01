@@ -15,6 +15,19 @@ function mergeDraft(base,part){
   for(let n=Math.min(2000,base.length,part.length);n>=12;n--)if(base.endsWith(part.slice(0,n)))return base+part.slice(n);
   return base+part;
 }
+function noteSearchExcerpts(answer,format,question,count){
+  const chinese=/[\u3400-\u9fff]/u.test(question);
+  const note=chinese?"本报告依据 "+count+" 条搜索结果摘要，未能直接读取网页正文。":"This report uses "+count+" search result "+(count===1?"excerpt.":"excerpts.")+" The source pages could not be read directly.";
+  for(const file of filesIn(answer,false,format).reverse()){
+    if(visualFile(file.format))continue;
+    const block=answer.slice(file.start,file.end),lastLine=block.lastIndexOf("\n");
+    const fenced=lastLine>=0 && /^ {0,3}(?:`{3,}|~{3,})[ \t\r]*$/.test(block.slice(lastLine+1));
+    const index=fenced?file.start+lastLine:file.end;
+    const insert=file.format==="xlsx"?"| "+(chinese?"证据说明":"Evidence coverage")+" |\n| --- |\n| "+note+" |":note;
+    answer=answer.slice(0,index)+"\n\n"+insert+answer.slice(index);
+  }
+  return answer;
+}
 async function writeReport(env,row,input,cursor,signal,services,writeDraft){
   const evidence=researchFindings(cursor);
   if(!evidence.sources.length)throw Error("未取得可核实的来源，可以继续检索。");
@@ -43,6 +56,7 @@ async function writeReport(env,row,input,cursor,signal,services,writeDraft){
       const marker="~".repeat(Math.max(4,...[...answer.matchAll(/^~+/gm)].map(m=>m[0].length+1)));
       answer=marker+"veaix-"+input.format+"\n"+answer+"\n"+marker;
     }
+    if(answer!==REFUSAL && !cursor.pages)answer=noteSearchExcerpts(answer,input.format,input.messages.at(-1).content,evidence.sources.length);
     return {answer,summary};
   }catch(err){await flush();throw err;}
 }

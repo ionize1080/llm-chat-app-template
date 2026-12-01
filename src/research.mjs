@@ -137,7 +137,12 @@ export async function advanceResearch(env,messages,options,c,services={}) {
       }
     }
     delete c.inFlight;c.phase="decide";await edit("research-review",{sources:sourceCards(c.evidence)});
-    if(c.failures>=3)return finish("连续三次未取得新的网页证据");
+    if(c.failures>=3){
+      const tried=new Set(byId.filter(n=>n.attempted).map(n=>new URL(n.url).hostname));
+      const alternate=!c.pages && c.attempts<5 && byId.find(n=>!n.attempted && !tried.has(new URL(n.url).hostname));
+      if(!alternate)return finish("多次尝试未取得新的网页正文");
+      c.phase="act";c.action={action:"read",id:alternate.id};
+    }
     if(c.searches>=researchLimit && c.attempts>=researchLimit)return finish("已达本次检索和阅读上限");
     return;
   }
