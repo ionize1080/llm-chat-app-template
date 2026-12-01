@@ -1,6 +1,7 @@
 import { blocks, slides, slideGeometry, documentFile } from "./office.mjs";
-import { workbookSheets } from "./workbook.mjs";
+import { calculatedSheets, workbookSheets } from "./workbook.mjs";
 import { pdfFile } from "./pdf-output.mjs";
+import { wordPages } from "./word-pages.mjs";
 
 const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
 function inline(runs) {
@@ -62,10 +63,22 @@ export function officeView(view,file) {
       if(page.notes.length){const notes=el("details");notes.className="slide-notes";notes.append(el("summary","讲者备注"),el("p",page.notes.join("\n")));pageHost.append(notes);}
     });
   } else if(file.format==="xlsx"){
-    const sheets=workbookSheets(file.content);total=sheets.length;
-    pager(()=>{const sheet=sheets[number-1],article=el("article"),table=el("table");article.className="preview-document";
-      article.append(el("h2",sheet.name));for(const row of sheet.rows){const tr=el("tr");for(const value of row.cells){const cell=el(row.header?"th":"td");cell.append(...inline(value));tr.append(cell);}table.append(tr);}
-      article.append(table);pageHost.replaceChildren(article);});
+    pageHost.append(el("p","正在排版工作簿…"));state();
+    function display(sheets){
+      if(disposed)return;total=sheets.length;
+      pager(()=>{const sheet=sheets[number-1],article=el("article"),table=el("table");article.className="preview-document";
+        article.append(el("h2",sheet.name));
+        sheet.rows.forEach((row,r)=>{const tr=el("tr");
+          row.cells.forEach((runs,c)=>{const cell=el(row.header?"th":"td"),result=sheet.calculated?.get((r+1)+","+(c+1));
+            if(result){cell.textContent=String(result.value);cell.title="="+result.formula;cell.className="formula-value";}
+            else cell.append(...inline(runs));
+            tr.append(cell);
+          });table.append(tr);
+        });
+        article.append(table);pageHost.replaceChildren(article);
+      });
+    }
+    calculatedSheets(file.content).then(display).catch(()=>display(workbookSheets(file.content)));
   } else if(file.format==="docx" && !file.draft){
     const stage=el("div"),styles=el("div"),paper=el("div");stage.className="word-stage";paper.className="word-paper";stage.append(paper);
     pageHost.replaceChildren(el("p","正在排版 Word…"));state();
@@ -73,15 +86,21 @@ export function officeView(view,file) {
       const [viewer,blob]=await Promise.all([import("/vendor/word-preview.mjs"),documentFile(file.content)]);if(disposed)return;
       await viewer.renderAsync(blob,paper,styles,{className:"veaix-word",inWrapper:false,renderAltChunks:false,renderComments:false,ignoreLastRenderedPageBreak:false,useBase64URL:true});
       if(disposed)return;
-      const pages=[...paper.querySelectorAll("section.veaix-word")];if(!pages.length)throw Error("empty Word document");
+      const sections=[...paper.querySelectorAll("section.veaix-word")];if(!sections.length)throw Error("empty Word document");
       for(const a of paper.querySelectorAll("a[href]")){a.target="_blank";a.rel="noopener noreferrer";}
-      total=pages.length;pageHost.replaceChildren(styles,stage);
-      function fit(){const sheet=pages[number-1];if(disposed || !sheet?.offsetWidth)return;
+      pageHost.replaceChildren(styles,stage);await document.fonts.ready;if(disposed)return;
+      const pages=wordPages(sections);total=pages.length;
+      function fit(){const sheet=pages[number-1].sheet;if(disposed || !sheet?.offsetWidth)return;
         const factor=zoom.value==="fit"?Math.min(1,pageHost.clientWidth/sheet.offsetWidth):Number(zoom.value);
         stage.style.width=Math.ceil(sheet.offsetWidth*factor)+"px";
         paper.style.transform="scale("+factor+")";stage.style.height=Math.ceil(sheet.offsetHeight*factor)+"px";}
       fitWord=fit;observer=new ResizeObserver(fit);observer.observe(pageHost);
-      pager(()=>{pages.forEach((page,i)=>{page.style.display=i===number-1?"":"none";});fit();});
+      pager(()=>{const page=pages[number-1];sections.forEach(s=>{s.style.display=s===page.sheet?"":"none";});
+        if(page.frame)page.frame.scrollLeft=page.offset;
+        const footer=page.sheet.querySelector("footer p");
+        if(footer && /^\s*\d*\s*$/.test(footer.textContent))footer.textContent=String(number);
+        fit();
+      });
     })().catch(()=>{if(disposed)return;nav.hidden=true;const article=el("article");article.className="preview-document";article.append(...blocks(file.content).map(displayBlock));pageHost.replaceChildren(el("small","当前显示文档内容预览"),article);});
   } else if(file.format==="pdf" && !file.draft){
     pageHost.append(el("p","正在排版 PDF…"));state();

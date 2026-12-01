@@ -14,7 +14,7 @@ export function workbookSheets(source) {
   }
   function table(rows){
     const first=sheet.rows.length;
-    for(const [i,row] of rows.entries())sheet.rows.push({header:i===0,cells:row});
+    for(const [i,row] of rows.entries())sheet.rows.push({header:i===0,tableData:i>0,cells:row});
     const headers=rows[0].map(c=>plain(c).trim());
     if(rows.length>1 && headers.every(s=>s && s.length<=255) && new Set(headers.map(s=>s.toLowerCase())).size===headers.length)
       sheet.tables.push({first,last:sheet.rows.length-1,headers});
@@ -45,14 +45,33 @@ export function workbookSheets(source) {
     table([[[{text:"引用"}],[{text:"来源网址"}]],...[...cited].map(([url,label])=>[[{text:label}],[{text:url,link:url}]])]);
   }
   if(!sheets.length)start("报告");
+  // Keep the first table header at A1 so formulas supplied for the data keep their addresses.
+  for(const tab of sheets){
+    const first=tab.rows.findIndex(row=>row.tableData)-1;
+    if(first<=0)continue;
+    tab.rows=[...tab.rows.slice(first),...tab.rows.slice(0,first)];
+    for(const t of tab.tables){t.first-=first;t.last-=first;}
+  }
+  return sheets;
+}
+function numericText(value){
+  if(!/^-?(?:0|[1-9]\d{0,13})(?:\.\d+)?%?$/.test(value))return;
+  return value.endsWith("%")?Number(value.slice(0,-1))/100:Number(value);
+}
+export async function calculatedSheets(source){
+  const sheets=workbookSheets(source);
+  if(sheets.some(s=>s.rows.some(r=>r.tableData && r.cells.some(c=>c[0]?.text.startsWith("="))))){
+    const {calculateCells}=await import("./sheet-values.mjs");
+    for(const sheet of sheets)calculateCells(sheet,numericText);
+  }
   return sheets;
 }
 export async function workbook(source,Zip){
-  const zip=new Zip(),sheets=workbookSheets(source);
+  const zip=new Zip(),sheets=await calculatedSheets(source);
   const rels=items=>'<Relationships xmlns="'+relations+'">'+items.join("")+'</Relationships>';
   const relationship=(id,type,target,external=false)=>'<Relationship Id="rId'+id+'" Type="'+rel+'/'+type+'" Target="'+xml(target)+'"'+(external?' TargetMode="External"':'')+'/>';
   zip.file("_rels/.rels",rels([relationship(1,"officeDocument","xl/workbook.xml")]));
-  zip.file("xl/workbook.xml",'<workbook xmlns="'+main+'" xmlns:r="'+rel+'"><sheets>'+sheets.map((s,i)=>'<sheet name="'+xml(s.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join("")+'</sheets></workbook>');
+  zip.file("xl/workbook.xml",'<workbook xmlns="'+main+'" xmlns:r="'+rel+'"><sheets>'+sheets.map((s,i)=>'<sheet name="'+xml(s.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join("")+'</sheets><calcPr calcId="0" calcMode="auto" fullCalcOnLoad="1"/></workbook>');
   zip.file("xl/_rels/workbook.xml.rels",rels([...sheets.map((s,i)=>relationship(i+1,"worksheet","worksheets/sheet"+(i+1)+".xml")),relationship(sheets.length+1,"styles","styles.xml")]));
   zip.file("xl/styles.xml",'<styleSheet xmlns="'+main+'"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF28504A"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf xfId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf xfId="0" fontId="1" fillId="2" borderId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf xfId="0" fontId="0" fillId="0" borderId="0" numFmtId="10" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
   let tableCount=0;
@@ -64,8 +83,10 @@ export async function workbook(source,Zip){
         widths[c]=Math.min(64,Math.max(widths[c]||12,Array.from(value).reduce((n,ch)=>n+(ch.charCodeAt(0)>255?2:1),0)+3));
         const href=cell.find(run=>run.link)?.link;
         if(href)links.push({ref,href});
-        const numeric=!header && !href && /^-?(?:0|[1-9]\d{0,13})(?:\.\d+)?%?$/.test(value);
-        if(numeric){const percent=value.endsWith("%");return '<c r="'+ref+'" s="'+(percent?2:0)+'"><v>'+(percent?Number(value.slice(0,-1))/100:Number(value))+'</v></c>';}
+        const result=sheet.calculated?.get((r+1)+","+(c+1));
+        if(result)return '<c r="'+ref+'" t="'+result.type+'"><f>'+xml(result.formula)+'</f><v>'+xml(result.type==="b"?Number(result.value):result.value)+'</v></c>';
+        const numeric=!header && !href?numericText(value):undefined;
+        if(numeric!==undefined)return '<c r="'+ref+'" s="'+(value.endsWith("%")?2:0)+'"><v>'+numeric+'</v></c>';
         return '<c r="'+ref+'" s="'+(header?1:0)+'" t="inlineStr"><is><t xml:space="preserve">'+xml(value)+'</t></is></c>';
       }).join("");
       return '<row r="'+(r+1)+'">'+body+'</row>';
@@ -84,7 +105,8 @@ export async function workbook(source,Zip){
     });
     const frozen=sheet.tables[0]?.first===0?'<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>':"";
     const tableParts=parts.length?'<tableParts count="'+parts.length+'">'+parts.join("")+'</tableParts>':"";
-    zip.file("xl/worksheets/"+name,'<worksheet xmlns="'+main+'" xmlns:r="'+rel+'">'+frozen+(cols?'<cols>'+cols+'</cols>':'')+'<sheetData>'+rows+'</sheetData>'+(hyperlinks?'<hyperlinks>'+hyperlinks+'</hyperlinks>':'')+tableParts+'</worksheet>');
+    const print='<pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup paperSize="9" orientation="'+(widths.length>4?'landscape':'portrait')+'" fitToWidth="1" fitToHeight="0"/>';
+    zip.file("xl/worksheets/"+name,'<worksheet xmlns="'+main+'" xmlns:r="'+rel+'"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>'+frozen+(cols?'<cols>'+cols+'</cols>':'')+'<sheetData>'+rows+'</sheetData>'+(hyperlinks?'<hyperlinks>'+hyperlinks+'</hyperlinks>':'')+print+tableParts+'</worksheet>');
     if(sheetRels.length)zip.file("xl/worksheets/_rels/"+name+".rels",rels(sheetRels));
   }
   const type="application/vnd.openxmlformats-officedocument.spreadsheetml.";

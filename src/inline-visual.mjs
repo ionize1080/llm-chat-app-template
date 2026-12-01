@@ -6,7 +6,7 @@ const make=(tag,cls)=>{const n=document.createElement(tag);if(cls)n.className=cl
 function materialize(spec){
   if(spec.kind==="veaix-chart"){
     let data;try{data=chartSpec(JSON.parse(spec.text));}catch{}
-    return data?{format:"html",title:data.title,content:chartDocument(data)}:null;
+    return data?{format:"html",title:data.title,content:chartDocument(data),nativeChart:true}:null;
   }
   const content=spec.text.trim(),svg=/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(content)&&/<\/svg>\s*$/i.test(content);
   if(!svg && !/^(?:<!doctype\s+html[\s>]|<(?:html|head|body|main|section|div)[\s>])/i.test(content))return null;
@@ -24,8 +24,11 @@ window.addEventListener("message",event=>{
   const doc=pending.get(frame);pending.delete(frame);event.ports[0].postMessage({html:doc,autosize:true});event.ports[0].close();
 });
 export function inlineFigures(body,specs,prefix,{expand,download,generating}){
+  const rendered=new Set();
   body.querySelectorAll("[data-inline-figure]").forEach(slot=>{
-    const index=Number(slot.dataset.inlineFigure),spec=specs[index];if(!spec)return;
+    const index=Number(slot.dataset.inlineFigure),spec=specs[index];
+    if(!Number.isInteger(index) || !spec || rendered.has(index)){slot.removeAttribute("data-inline-figure");return;}
+    rendered.add(index);
     if(!spec.complete){slot.className="visual-wait";slot.textContent=generating?"正在生成图形…":"图形代码未完整生成。";return;}
     const file=materialize(spec);
     if(!file){const fallback=make("details","visual-source"),title=make("summary"),pre=make("pre");
@@ -34,7 +37,7 @@ export function inlineFigures(body,specs,prefix,{expand,download,generating}){
     const frameBox=make("div","inline-frame-box"),bar=make("figcaption"),label=make("strong");label.textContent=file.title;
     const button=(title,symbol,action)=>{const b=make("button");b.type="button";b.title=title;b.setAttribute("aria-label",title);b.innerHTML=icon(symbol);b.onclick=action;return b;};
     const mount=()=>{const frame=make("iframe","inline-frame");frame.title=file.title;frame.loading="lazy";frame.referrerPolicy="no-referrer";frame.setAttribute("sandbox","allow-scripts");
-      const doc=file.format==="svg"?'<html><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%}svg{display:block;width:100%;height:100%}</style>'+file.content+'</html>':file.content;
+      const doc=file.format==="svg"?'<html><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%}svg{display:block;width:100%;height:100%}</style>'+file.content+'</html>':file.nativeChart?file.content+"<style>#heading{display:none}</style>":file.content;
       pending.set(frame,doc);frame.src="/api/artifact-preview";frameBox.replaceChildren(frame);};
     fig.activateVisual=mount;
     bar.append(label,button("重播图形","refresh",mount),button("放大查看图形","external",()=>expand(fig.dataset.visualKey,file)),button("下载图形","download",()=>download(file)));

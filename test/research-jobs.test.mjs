@@ -55,6 +55,7 @@ test("report streaming checkpoints partial output and continuation does not repe
     lookup:async()=>{searches++;return {sources:[{url:src,title:"Study",description:"Published findings."}]}},
     read:async()=>({status:200,title:"Primary study",content:"Detailed evidence from this study.",finalUrl:src}),
     answer:async(_,input,sources,guide,draft)=>{if(!attempt++){assert.equal(draft,"");return stream(packet({response:first})+packet({error:"Interrupted"}));}
+      const active=await f.row();assert.equal(active.status,"running");assert.equal(JSON.parse(active.progress).stage,"research-synthesis");
       assert.equal(draft,first);return stream(packet({response:last})+"data: [DONE]\n\n");}};
   for(let i=0;i<12 && await researchUnit(f.env,f.id,1,i,services);i++){}
   const stopped=await f.row();assert.equal(stopped.status,"interrupted");assert.equal(stopped.answer,first);
@@ -83,9 +84,10 @@ test("search-only coverage stays inside each downloadable file, including a work
   const f=await fixture(t);await f.create();
   const cursor={...newInvestigation(),phase:"synthesis",searches:1,evidence:[{url:"https://publisher.example.org/study",title:"Record",description:"Search excerpt"}]};
   f.db.prepare("INSERT INTO research_job_data VALUES(?,'cursor',?)").run(f.id,new Uint8Array(await pack(cursor)));
-  const content="~~~veaix-docx\n# Study\n\nA finding.\n~~~\n\n~~~veaix-xlsx\n# Data\n\n## Counts\n\n| X |\n| --- |\n| 1 |\n~~~";
+  const content="~~~veaix-docx\n"+JSON.stringify({format:"docx",filename:"Study.docx",content:"# Study\n\nA finding."})+"\n~~~\n\n~~~veaix-xlsx\n# Data\n\n## Counts\n\n| X |\n| --- |\n| 1 |\n~~~";
   const services={failure:err=>({message:err.message}),answer:async()=>new Response("data: "+JSON.stringify({response:content})+"\n\ndata: [DONE]\n\n")};
   await researchUnit(f.env,f.id,1,0,services);const row=await f.row();assert.equal(row.status,"completed");
   const files=filesIn(row.answer,false,"md");assert.deepEqual(files.map(x=>x.format),["docx","xlsx"]);
+  assert.equal(files[0].filename,"Study.docx");assert(files[0].content.startsWith("# Study\n"));
   for(const file of files)assert.match(file.content,/source pages could not be read directly/);
 });

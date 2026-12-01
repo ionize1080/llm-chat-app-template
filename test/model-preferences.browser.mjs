@@ -556,3 +556,25 @@ test("Word preview uses the exported .docx pages with a live link and scales on 
   assert.equal(await sheets.nth(1).getByRole("link").getAttribute("href"),"https://example.org/docs");
   for(const width of [1280,740,390]){await page.setViewportSize({width,height:790});await page.waitForFunction(()=>{const a=document.querySelector(".word-stage"),p=[...document.querySelectorAll("section.veaix-word")].find(x=>x.offsetWidth);return a&&p&&p.getBoundingClientRect().width<=a.clientWidth+2;});}
 });
+
+test("continuous Word text reflows across A4 pages and the last paragraph is reachable",async()=>{
+  await visit(page);await login(page);
+  const content=["# 长报告连续分页验收",...Array.from({length:48},(_,i)=>(i%8===0?"## 第 "+(1+i/8)+" 节\n\n":"")+"第 "+(i+1)+" 条。"+"本段说明后台续写顺序、来源记录和核对方法。实际分页应保留连续文字并避免截断。".repeat(3))].join("\n\n");
+  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-docx\n"+content+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await page.locator("#input").fill("生成长 Word 报告");await page.locator("#input").press("Enter");
+  const view=page.locator("#canvas-panel .office-view"),frame=view.locator(".word-columns");
+  await frame.waitFor({timeout:15000});const label=view.locator(".office-pages span");
+  const pages=Number((await label.innerText()).split("/")[1]);assert(pages>=4);
+  const end=frame.locator("p").last();assert.match(await end.textContent(),/第 48 条/);
+  for(let i=1;i<pages;i++)await view.getByRole("button",{name:"下一页"}).click();
+  assert(await end.evaluate(e=>{const range=document.createRange();range.selectNodeContents(e);const clip=e.closest(".word-columns").getBoundingClientRect(),last=[...range.getClientRects()].at(-1);return last.left>=clip.left-1 && last.right<=clip.right+1 && last.bottom<=clip.bottom+1;}));
+});
+test("interrupted research exposes completed files while the open draft stays resumable",async()=>{
+  await visit(page);await login(page);
+  const chat=randomUUID(),job=randomUUID(),answer="~~~veaix-md\n# 完整附件\n\n正文。\n~~~\n\n~~~veaix-docx\n# 尚在撰写";
+  await page.route("**/api/history/"+chat,r=>r.fulfill({json:{id:chat,title:"文件恢复",revision:1,model:base.id,mode:"chat",messages:[{role:"user",content:"制作两个文件"},{role:"assistant",model:base.id,format:"md",content:answer,error:"服务商已中断。",research:true,researchJobId:job,researchJob:{status:"interrupted",minutes:60,executor:"oracle-status",spent:12000,updated:1}}]}}));
+  await visit(page,"/?chat="+chat);const files=page.locator(".artifact-card");await files.nth(1).waitFor();
+  assert(await files.first().getByRole("button",{name:"下载",exact:true}).isVisible());
+  assert.equal(await files.nth(1).getByRole("button",{name:"下载",exact:true}).count(),0);
+  assert(await page.getByRole("button",{name:"继续研究"}).isVisible());
+});

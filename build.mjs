@@ -8,12 +8,16 @@ await build({
   outfile: "public/app.js",
   external:["/vendor/*"],
   minify: true,
-  plugins:[{name:"lazy-word-export",setup(bundle){
-    bundle.onResolve({filter:/^\.\/word-export\.mjs$/},()=>({path:"/vendor/word-export.mjs",external:true}));
+  plugins:[{name:"lazy-file-tools",setup(bundle){
+    bundle.onResolve({filter:/^\.\/(?:word-export|sheet-values)\.mjs$/},args=>({path:"/vendor/"+args.path.slice(2),external:true}));
   }}],
 });
 await build({entryPoints:["src/word-export.mjs"],bundle:true,format:"esm",outfile:"public/vendor/word-export.mjs",minify:true});
 await build({entryPoints:["node_modules/docx-preview/dist/docx-preview.mjs"],bundle:true,format:"esm",outfile:"public/vendor/word-preview.mjs",minify:true});
+await build({entryPoints:["src/sheet-values.mjs"],bundle:true,format:"esm",outfile:"public/vendor/sheet-values.mjs",minify:true});
+const formulaLibraries=["fast-formula-parser/LICENSE","bahttext/LICENSE","bessel/LICENSE","chevrotain/LICENSE.txt","regexp-to-ast/LICENSE","jstat/LICENSE"];
+const formulaLicenses=await Promise.all(formulaLibraries.map(async path=>path.split("/")[0]+"\n"+await fs.readFile("node_modules/"+path,"utf8")));
+await fs.writeFile("public/vendor/LICENSE-sheet-values.txt",formulaLicenses.join("\n\n"));
 await fs.copyFile("node_modules/docx-preview/LICENSE","public/vendor/LICENSE-docx-preview.txt");
 await fs.copyFile("node_modules/pdfmake/build/pdfmake.min.js","public/vendor/pdfmake.min.js");
 for (const weight of ["Regular","Bold"]) await fs.copyFile("node_modules/@embedpdf/fonts-sc/fonts/NotoSansHans-"+weight+".otf","public/vendor/pdf-"+weight+".otf");

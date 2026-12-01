@@ -20,11 +20,11 @@ function noteSearchExcerpts(answer,format,question,count){
   const note=chinese?"本报告依据 "+count+" 条搜索结果摘要，未能直接读取网页正文。":"This report uses "+count+" search result "+(count===1?"excerpt.":"excerpts.")+" The source pages could not be read directly.";
   for(const file of filesIn(answer,false,format).reverse()){
     if(visualFile(file.format))continue;
-    const block=answer.slice(file.start,file.end),lastLine=block.lastIndexOf("\n");
-    const fenced=lastLine>=0 && /^ {0,3}(?:`{3,}|~{3,})[ \t\r]*$/.test(block.slice(lastLine+1));
-    const index=fenced?file.start+lastLine:file.end;
     const insert=file.format==="xlsx"?"| "+(chinese?"证据说明":"Evidence coverage")+" |\n| --- |\n| "+note+" |":note;
-    answer=answer.slice(0,index)+"\n\n"+insert+answer.slice(index);
+    const marker="~".repeat(Math.max(4,...[...file.content.matchAll(/^~+/gm)].map(m=>m[0].length+1)));
+    const name=file.filename?' filename="'+file.filename+'"':"";
+    const block=marker+"veaix-"+file.format+name+"\n"+file.content+"\n\n"+insert+"\n"+marker;
+    answer=answer.slice(0,file.start)+block+answer.slice(file.end);
   }
   return answer;
 }
@@ -88,6 +88,8 @@ export async function researchUnit(env,id,generation,index,services,executor="cl
         guard(await (await putCursor(cursor)).run());
         throw Object.assign(new Error("这次未取得网页证据，已保存计划，可以继续检索。"),{status:503});
       }
+      progress={...progress,stage:"research-synthesis",detail:progress.stage==="research-synthesis"?progress.detail:""};
+      guard(await db.prepare("UPDATE research_jobs SET status='running',progress=?,updated=max(updated+1,?) WHERE "+gate).bind(JSON.stringify(progress),now(),...args).run());
       const result=await Promise.race([writeReport(env,row,input,cursor,signal,services,saveDraft),expired]);
       signal.throwIfAborted();
       const at=now(),updated=await db.prepare("UPDATE research_jobs SET status='completed',step_no=step_no+1,answer=?,summary=?,error='',spent=spent+max(0,?-started),started=0,updated=max(updated+1,?) WHERE "+gate+" AND deadline>?")
