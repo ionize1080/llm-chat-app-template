@@ -1,0 +1,28 @@
+[Unit]
+Description=VEAIX background research harness on Oracle status
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=signing-key:/etc/veaix-research/status-signing.pem
+ExecStart=/usr/bin/python3 -I -B /opt/veaix-research/research_harness.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=80M
+CPUQuota=20%
+TasksMax=12
+
+[Install]
+WantedBy=multi-user.target

@@ -17,7 +17,10 @@ import { applyEffort, effortLevels } from "./effort.mjs";
 import { manageConnections, connectionCards, resolveConnection } from "./connections.mjs";
 import { fileInstructions, requestedFormat } from "./file-format.mjs";
 import { previewShell } from "./preview.mjs";
-import { researchEvidence, reportGuide, sourceCards } from "./research.mjs";
+import { harnessRequest } from "./research-harness.mjs";
+import { sourceCards } from "./research.mjs";
+import { activeResearch } from "./research-config.mjs";
+import { jobError,createJob,getJob,jobMessage,controlJob,hydrateJobs,jobMinutes,setJobMinutes,maintainResearch,removeResearchInstances } from "./research-jobs.mjs";
 import { runProvider, workersStream } from "./providers.mjs";
 import { historyRecord, saveRecord } from "./history.mjs";
 import { verifyChallenge, guestPass, guestExpiry } from "./turnstile.mjs";
@@ -248,43 +251,85 @@ function publicFailure(error) {
     return {status:400,message};
   return {status:502,message:"上游服务暂时不可用，请重试或切换模型。"};
 }
+
+async function selectModel(env,id,owner,signal){
+  if(retiredModels.has(id))throw jobError("该内置模型已由 Cloudflare 停用，请刷新页面并选择其他模型。",410);
+  const custom=typeof id==="string" && id.startsWith("custom:"),external=custom||parseRemoteModel(id);
+  if(external && !owner)throw jobError("外部模型仅限登录用户使用，请先登录并配置 API Key。",403);
+  const remote=custom?await resolveConnection(env,owner,id):external?await resolveRemoteModel(env,owner,id,signal):null;
+  const model=remote?.model || (id?MODELS.find(m=>m.id===id):MODELS[0]);
+  if(!model)throw jobError("模型不存在，请刷新页面。");
+  return {model,remote};
+}
+export const researchServices={
+  moderate,failure:publicFailure,
+  async answer(env,input,sources,guide,draft,signal){
+    const {model,remote}=await selectModel(env,input.model,EMAIL,signal);
+    return modelAnswer({signal},env,input,model,remote,input.messages,input.cn,sources,guide,draft);
+  }
+};
+async function startResearch(request,env,b,legacy=false){
+  const id=b.jobId||crypto.randomUUID(),conversation=b.conversationId||crypto.randomUUID();
+  let revision=b.revision??null,body=b.record;
+  if(!body){
+    const messages=validMessages(b.messages);
+    const prior=await env.DB.prepare("SELECT data,updated FROM conversations WHERE id=?").bind(conversation).first();
+    if(prior){body=JSON.parse(prior.data);body.messages.push(messages.at(-1));}else body={messages,title:messages[0].content.slice(0,36)};
+    revision=prior?.updated??null;
+  }
+  const record=historyRecord({...body,model:b.model,mode:"chat"});
+  if(record.messages.length>=200 || record.messages.at(-1)?.role!=="user")throw jobError("请以最新问题开始研究，每段对话最多保存 200 条消息。");
+  const anchored=await hydrateJobs(env.DB,EMAIL,conversation,{messages:record.messages});
+  const context=anchored.messages.filter(m=>m.content && !m.error && !m.picture).slice(-24);
+  while(context.length>1 && context[0].role!=="user")context.shift();
+  const messages=validMessages(context),last=messages.at(-1),cn=isCN(request);
+  if(searchIntent(last.content).optOut)throw jobError("这个问题要求关闭联网，请使用标准对话。");
+  const {model}=await selectModel(env,b.model,EMAIL,request.signal);
+  if(messages.some(m=>m.image) && !model.vision)throw jobError("当前模型不支持图片，请选择标有「识图」的模型。");
+  if(cn && (record.messages.some(m=>forbidden(m.content)) || !(await moderate(env,messages))))throw jobError(REFUSAL,400);
+  const format=requestedFormat(last.content.split("<uploaded_document")[0],b.format)||"md";
+  const input={model:model.id,conversationId:conversation,format,effort:b.effort||(effortLevels(model).includes("high")?"high":""),engine:b.searchEngine,cn,origin:new URL(request.url).origin,messages};
+  record.messages.push({role:"assistant",content:"",model:model.name,format,research:true,researchJobId:id});
+  const result=await createJob(env,EMAIL,conversation,id,revision,record,input);
+  if(!legacy)return json(result,202);
+  const encoder=new TextEncoder(),packet=v=>encoder.encode("data: "+JSON.stringify(v)+"\n\n");
+  let closed=false;
+  return new Response(new ReadableStream({async pull(controller){
+    if(closed)return;
+    const row=await getJob(env.DB,EMAIL,id);
+    if(closed)return;
+    const m=jobMessage(row);controller.enqueue(packet({researchJobId:id,activity:{...m.researchState,sources:m.sources}}));
+    if(activeResearch(row.status)){await new Promise(resolve=>setTimeout(resolve,2500));return;}
+    if(m.summary)controller.enqueue(packet({summary:m.summary}));
+    if(m.content)controller.enqueue(packet({response:m.content,sources:m.sources}));
+    if(row.status!=="completed")controller.enqueue(packet({error:m.error||"研究已暂停，可回到原对话继续。"}));
+    controller.enqueue(encoder.encode("data: [DONE]\n\n"));controller.close();
+  },cancel(){closed=true;}}),{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
+}
 async function chat(request, env, ip, user) {
   await rate(env.RATE, ip);
-  const b = await readJSON(request);
-  const messages = validMessages(b.messages);
-  if (retiredModels.has(b.model)) return json({error:"该内置模型已由 Cloudflare 停用，请刷新页面并选择其他模型。"},410);
-  const custom = typeof b.model === "string" && b.model.startsWith("custom:");
-  const remoteId = custom || parseRemoteModel(b.model);
-  if (remoteId && !user)
-    return json({ error: "外部模型仅限登录用户使用，请先登录并配置 API Key。" }, 403);
-  const remote = custom ? await resolveConnection(env, EMAIL, b.model) : remoteId ? await resolveRemoteModel(env, EMAIL, b.model, request.signal) : null;
-  const model = remote?.model || (b.model ? MODELS.find((m) => m.id === b.model) : MODELS[0]);
-  if (!model) return json({ error: "模型不存在，请刷新页面。" }, 400);
-  const research = b.research === true;
-  if ((model.paid || b.search === true || research) && !user)
+  const b=await readJSON(request),messages=validMessages(b.messages);
+  const research=b.research===true,intent=searchIntent(messages.at(-1).content);
+  if(research && !user)return json({error:"深度研究仅限登录用户使用。"},403);
+  if(research && !intent.optOut)return startResearch(request,env,b,b.background!==true);
+  const {model,remote}=await selectModel(env,b.model,user?EMAIL:null,request.signal);
+  if ((model.paid || b.search === true) && !user)
     return json({ error: "联网搜索和付费模型仅限登录用户使用。" }, 403);
   if (!user && !(await guestExpiry(request,env))) return json({error:"请完成人机验证后发送消息。",code:"guest_verification"},428);
   if (messages.some((m) => m.image) && !model.vision)
     return json({ error: "当前模型不支持图片，请选择标有「识图」的模型。" }, 400);
-  const cn = isCN(request);
-  if (cn && !(await moderate(env, messages))) return sseText(REFUSAL);
-  const last = messages.at(-1), intent = searchIntent(last.content);
-  if ((!research && b.search !== true) || intent.optOut) return modelAnswer(request,env,b,model,remote,messages,cn,[]);
-  if(research){
-    b.format=requestedFormat(last.content.split("<uploaded_document")[0],b.format)||"md";
-    if(!b.effort && effortLevels(model).includes("high"))b.effort="high";
-  }
+  const cn=isCN(request);
+  if(cn && !(await moderate(env,messages)))return sseText(REFUSAL);
+  const last=messages.at(-1);
+  if(b.search!==true || intent.optOut)return modelAnswer(request,env,b,model,remote,messages,cn,[]);
   const {readable,writable} = new TransformStream();
   const writer = writable.getWriter(), encoder = new TextEncoder();
   const cancelled = new AbortController();
-  const deadline=research ? AbortSignal.timeout(30*60000) : null;
-  const signal = AbortSignal.any([request.signal,cancelled.signal,...(deadline?[deadline]:[])]);
+  const signal=AbortSignal.any([request.signal,cancelled.signal]);
   writer.closed.catch(() => cancelled.abort());
   const emit = data => writer.write(encoder.encode("data: " + JSON.stringify(data) + "\n\n"));
   const progress = activity => b.searchProgress ? emit({activity}) : Promise.resolve();
   const pump = async () => {
-    let pingPending=false;
-    const heartbeat=research && setInterval(()=>{if(!pingPending && !signal.aborted){pingPending=true;writer.write(encoder.encode(": research\n\n")).catch(()=>{}).finally(()=>{pingPending=false;});}},20000);
     let sources = [], searched = false;
     const budget = {batches:maxSearchResults / 5};
     const privateContext = messages.some(m => m.image || m.content.includes("<uploaded_document"));
@@ -310,29 +355,22 @@ async function chat(request, env, ip, user) {
     };
     try {
       await writer.write(encoder.encode(": connected\n\n"));
-      let guide="";
-      if (research) {
-        const evidence = await researchEvidence(env,messages,{cn,checkQuery:moderate,engine:b.searchEngine,
-          scope:env.AUTH_HASH && env.AUTH_HASH+":"+EMAIL,origin:new URL(request.url).origin,signal,progress});
-        sources=evidence.sources; searched=true;
-        guide=reportGuide+"\nResearch plan: "+JSON.stringify(evidence.plan)+(evidence.limitReason?"\nCollection limitation: "+evidence.limitReason:"");
-      } else if (intent.explicit || intent.fresh) await gather();
+      if (intent.explicit || intent.fresh) await gather();
       if (searched && !sources.length) {
         await emit({response:"这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"});
       } else {
-        await streamSearchTurn({emit,signal,canLookup:() => !research && budget.batches > 0 && sources.length < maxSearchResults,
+        await streamSearchTurn({emit,signal,canLookup:() => budget.batches > 0 && sources.length < maxSearchResults,
           lookup:async terms => {
             const found = await gather(terms);
             if (!found && !sources.length) throw Object.assign(new Error("这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"),{status:422});
             return found;
           },
-          runModel:(lookupGuide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,guide||lookupGuide,draft,allowLookup)});
+          runModel:(lookupGuide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,lookupGuide,draft,allowLookup)});
       }
       await writer.write(encoder.encode("data: [DONE]\n\n"));
     } catch (e) {
-      if (deadline?.aborted && !request.signal.aborted) await emit({error:"本次研究已到 30 分钟时限，已保留收到的内容。"}).catch(()=>{});
-      else if (!signal.aborted) { const failure=publicFailure(e); await emit({error:failure.message}).catch(()=>{}); }
-    } finally { if(heartbeat)clearInterval(heartbeat);await writer.close().catch(()=>{}); }
+      if (!signal.aborted) { const failure=publicFailure(e); await emit({error:failure.message}).catch(()=>{}); }
+    } finally { await writer.close().catch(()=>{}); }
   };
   void pump();
   return new Response(readable,{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
@@ -445,12 +483,14 @@ async function generateImage(request, env, ip, user) {
   return json({ url: data, temporary: true });
 }
 export default {
+  async scheduled(_event,env){await maintainResearch(env);},
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
     if (path === "/api/artifact-preview" && request.method === "GET") return previewShell();
     try {
+      if(path.startsWith("/api/internal/research/"))return await harnessRequest(request,env,researchServices);
       if (
         !["GET", "HEAD"].includes(request.method) &&
         request.headers.get("origin") !== url.origin
@@ -476,6 +516,22 @@ export default {
           guestExpires:user ? 0 : await guestExpiry(request,env),
           models: builtinModels(),
         });
+      if(path==="/api/preferences/research"){
+        if(!user)return json({error:"请先登录。"},401);
+        if(request.method==="GET")return json({minutes:await jobMinutes(env.DB,EMAIL)});
+        if(request.method==="PUT"){const b=await readJSON(request,1024);return json({minutes:await setJobMinutes(env.DB,EMAIL,b.minutes)});}
+        return json({error:"请求方法不支持。"},405);
+      }
+      if(path==="/api/research" || path.startsWith("/api/research/")){
+        if(!user)return json({error:"深度研究仅限登录用户使用。"},403);
+        if(path==="/api/research" && request.method==="POST"){await rate(env.RATE,ip);return await startResearch(request,env,await readJSON(request,1900000));}
+        const [, , ,id,action]=path.split("/");
+        if(!action && request.method==="GET")return json({job:jobMessage(await getJob(env.DB,EMAIL,id))});
+        if(["pause","resume"].includes(action) && request.method==="POST"){
+          const b=await readJSON(request,1024);return json({job:await controlJob(env,EMAIL,id,action,b.generation)});
+        }
+        return json({error:"研究接口不存在。"},404);
+      }
       if (path === "/api/preferences/model" && request.method === "PUT") {
         if (!user) return json({error:"请先登录。"},401);
         const body = await readJSON(request, 2048);
@@ -537,8 +593,8 @@ export default {
         if (!user) return json({ error: "请先登录。" }, 401);
         if (path === "/api/history" && request.method === "GET") {
           const rows = await env.DB.prepare(
-            "SELECT id,title,updated FROM conversations ORDER BY updated DESC LIMIT 100",
-          ).all();
+            "SELECT c.id,c.title,c.updated,(SELECT j.status FROM research_jobs j WHERE j.conversation_id=c.id AND j.owner=? ORDER BY CASE WHEN j.status IN ('queued','running') THEN 0 WHEN j.status='completed' THEN 2 ELSE 1 END,j.updated DESC LIMIT 1) AS researchStatus FROM conversations c ORDER BY c.updated DESC LIMIT 100",
+          ).bind(EMAIL).all();
           return json(rows.results);
         }
         const id = path.split("/")[3];
@@ -571,7 +627,7 @@ export default {
               .bind(id)
               .first();
             return row
-              ? json({...historyRecord(JSON.parse(row.data)),revision:row.updated})
+              ? json({...await hydrateJobs(env.DB,EMAIL,id,historyRecord(JSON.parse(row.data))),revision:row.updated})
               : json({ error: "会话不存在。" }, 404);
           }
           if (request.method === "PUT") {
@@ -581,9 +637,11 @@ export default {
             return json({ok:true,revision:await saveRecord(env.DB,id,record,b.revision)});
           }
           if (request.method === "DELETE") {
+            const active=await env.DB.prepare("SELECT id,generation,executor FROM research_jobs WHERE conversation_id=? AND owner=? AND status IN ('queued','running')").bind(id,EMAIL).all();
             await env.DB.prepare("DELETE FROM conversations WHERE id=?")
               .bind(id)
               .run();
+            await removeResearchInstances(env,active.results);
             return json({ ok: true });
           }
         }

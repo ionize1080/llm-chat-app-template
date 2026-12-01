@@ -9,7 +9,8 @@ import { initModelHub } from "./model-ui.mjs";
 import DOMPurify from "dompurify";
 import { mathConversation, parseMathMarkdown, renderMathHTML } from "./math-markdown.mjs";
 import { MODELS, retiredModels, cleanAnswer, extractText } from "./shared.mjs";
-import { researchState } from "./research-state.mjs";
+import { initResearchClient } from "./research-client.mjs";
+import { activeResearch, researchId } from "./research-config.mjs";
 import { researchView } from "./research-view.mjs";
 import { publicURL, searchIntent } from "./search.mjs";
 const $ = (s) => document.querySelector(s);
@@ -23,7 +24,7 @@ let user = null,
   controller = null,
   history = [],
   loadingFile = false;
-let useSearch = false, deepResearch = false;
+let useSearch = false, deepResearch = false, submittingResearch = false;
 let modelHub, sitekey, guestExpires=0, verifying=false, discoveringSession=true;
 const canvas = createCanvas(toast);
 const closeGeneration = initGenerationOptions(), closeAdd = initGenerationOptions("#upload","#add-panel");
@@ -43,6 +44,8 @@ function actionButton(label,symbol,action,withText=false) {
   button.onclick=action;
   return button;
 }
+function historyMessage(m){return m.researchJobId?{role:m.role,content:"",model:m.model,format:m.format,research:true,researchJobId:m.researchJobId}:m;}
+function copyForFork(m){const {researchJob,researchJobId,...snapshot}=m;return snapshot;}
 function editPrompt(index,body,actions) {
   if (busy || loadingFile) return;
   editing?.cancel();
@@ -63,8 +66,8 @@ function editPrompt(index,body,actions) {
     if (!value || busy || loadingFile || verifying) return;
     const suffix=m.file && m.content.startsWith(promptText(m)) ? m.content.slice(promptText(m).length) : "";
     stop(); canvas.reset();
-    if (user) id=crypto.randomUUID();
-    messages=[...messages.slice(0,index),{...m,display:value,content:value+suffix}];
+    if (user) {id=crypto.randomUUID();chatURL(null);}
+    messages=[...messages.slice(0,index).map(copyForFork),{...m,display:value,content:value+suffix}];
     generate(true);
   };
   buttons.append(cancel,submit);editor.append(field,note,buttons);
@@ -75,6 +78,15 @@ const input = $("#input"),
   send = $("#send"),
   modelSelect = $("#model"),
   scroll = $("#scroll-area");
+const researchClient=initResearchClient({api,context:()=>({user,id,messages,busy:busy || !!editing,history}),refreshHistory,notify:toast,
+  openSettings:()=>$("#account").click(),repaint:completed=>{
+    const anchor=scroll.scrollTop,near=scroll.scrollHeight-anchor-scroll.clientHeight<150;
+    const focus=document.activeElement?.dataset.researchAction;
+    render(false,completed);enable();
+    if(focus)document.querySelector('[data-research-action="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true});
+    if(near)scrollEnd();else scroll.scrollTop=anchor;
+  }});
+function chatURL(value){const url=new URL(location.href);if(value)url.searchParams.set("chat",value);else url.searchParams.delete("chat");window.history.replaceState(null,"",url);}
 const escape = (s) =>
   s.replace(
     /[&<>"']/g,
@@ -112,7 +124,7 @@ function waitingForModel() {
   return mode === "chat" && (discoveringSession || modelHub?.restoring || !modelSelect.value);
 }
 function enable() {
-  send.disabled = !busy && (loadingFile || waitingForModel() || (!input.value.trim() && !attachment));
+  send.disabled = submittingResearch || !busy && (loadingFile || waitingForModel() || (!input.value.trim() && !attachment));
   send.innerHTML = icon(busy ? "stop" : "send");
   send.setAttribute("aria-label", busy ? "停止生成" : "发送消息");
   $("#upload").disabled = busy || mode === "image" || loadingFile;
@@ -210,7 +222,7 @@ function reset(next = mode) {
   historyRequestEpoch++;
   canvas.reset(); editing?.cancel();
   messages = [];
-  id = crypto.randomUUID();
+  id = crypto.randomUUID();chatURL(null);researchClient.watch();
   attachment = null;
   input.value = "";
   renderAttachment();
@@ -314,7 +326,8 @@ function render(streaming = false, completed = null, visibleLength) {
       const content = cleanAnswer(visibleContent[index]);
       const prompt = messages[index-1];
       const expected = m.format || (prompt?.role === "user" ? requestedFormat(promptText(prompt)) : "");
-      const generating = busy && index === messages.length-1;
+      const unfinished = m.researchJob && m.researchJob.status!=="completed";
+      const generating = unfinished || busy && index === messages.length-1;
       let files = filesIn(content, generating || !!m.error || !!m.truncated, expected);
       let prose = content;
       for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
@@ -365,13 +378,14 @@ function render(streaming = false, completed = null, visibleLength) {
         const key = id + "/" + index + "/" + number;
         file.research = m.research;
         file.stopped = !!(m.error || m.truncated);
-        if (visualFile(file.format) && generating) file.draft = true;
+        if (unfinished || visualFile(file.format) && generating) file.draft = true;
         body.append(artifactCard(file,toast,()=>canvas.show(key,file)));
         canvas.update(key,file,completed === m && number === 0 && !file.draft && !file.stopped);
       }
       if (body.querySelector(".code-frame")) canvas.update(id+"/"+index+"/answer", {format:"answer",title:"代码与说明",content,body,draft:generating}, false);
     }
-    if (m.researchState) {const key=id+"/"+index,details=researchView(m.researchState,busy && index===messages.length-1,expandedResearch.has(key));details.dataset.message=key;body.prepend(details);}
+    if (m.researchState) {const key=id+"/"+index,details=researchView(m.researchState,activeResearch(m.researchJob?.status) || busy && index===messages.length-1,expandedResearch.has(key));details.dataset.message=key;body.prepend(details);}
+    if(m.researchJob)body.prepend(researchClient.controls(m));
     if (m.role === "assistant" && m.summary) {
       const details = document.createElement("details"), heading = document.createElement("summary"), text = document.createElement("p");
       details.className = "thinking-summary"; details.dataset.message = id+"/"+index;
@@ -459,7 +473,7 @@ function render(streaming = false, completed = null, visibleLength) {
         download.innerHTML = icon("download") + "<span>下载图片</span>";
         actions.append(download);
       }
-      if (index === messages.length - 1 && !busy) {
+      if (index === messages.length - 1 && !busy && (!m.researchJob || m.researchJob.status==="completed")) {
         const retry = document.createElement("button");
         retry.innerHTML = icon("refresh") + "<span>重新生成</span>";
         retry.onclick = () => generate(true);
@@ -469,6 +483,35 @@ function render(streaming = false, completed = null, visibleLength) {
     }
     if (prior) prior.replaceWith(node); else root.append(node);
   }
+}
+async function openConversation(h) {
+      if (busy) return;
+      const owner = user, auth = authEpoch, request = ++historyRequestEpoch;
+      try {
+        const b = await (await api("/api/history/" + h.id)).json();
+        if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch) return;
+        const nextModel = retiredModels.get(b.model) || b.model;
+        if (!models.some(m=>m.id===nextModel)) await modelHub.refresh();
+        if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch || busy) return;
+        canvas.reset(); editing?.cancel();
+        input.value = ""; input.style.height = "auto";
+        id = h.id;chatURL(id);
+        revisions.set(id,b.revision ?? h.updated);
+        messages = b.messages;
+        modelHub.selectForConversation(nextModel);
+        setMode(b.mode);
+        const selectedName = models.find(m=>m.id===modelSelect.value)?.name;
+        showNotice(nextModel !== b.model ? "原内置模型已停用，下一条消息将使用 "+selectedName+"。" :
+          nextModel !== modelSelect.value ? "原模型当前不可用，下一条消息将使用 "+selectedName+"。" : "");
+        attachment = null;
+        renderAttachment();
+        render();
+        paintHistory();
+        sidebar(false);
+        researchClient.watch();scrollEnd();
+      } catch (e) {
+        if (owner === user && auth === authEpoch && request === historyRequestEpoch) toast(e.message);
+      }
 }
 function paintHistory() {
   const root = $("#history");
@@ -494,38 +537,11 @@ function paintHistory() {
     const row = document.createElement("div");
     row.className = "history-row" + (h.id === id ? " selected" : "");
     const open = document.createElement("button");
-    open.textContent = h.title;
+    const title=document.createElement("span");title.className="history-title";title.textContent=h.title;open.append(title);
     open.title = h.title;
     if (h.id===id) open.setAttribute("aria-current","true");
-    open.onclick = async () => {
-      if (busy) return;
-      const owner = user, auth = authEpoch, request = ++historyRequestEpoch;
-      try {
-        const b = await (await api("/api/history/" + h.id)).json();
-        if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch) return;
-        const nextModel = retiredModels.get(b.model) || b.model;
-        if (!models.some(m=>m.id===nextModel)) await modelHub.refresh();
-        if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch || busy) return;
-        canvas.reset(); editing?.cancel();
-        input.value = ""; input.style.height = "auto";
-        id = h.id;
-        revisions.set(id,b.revision ?? h.updated);
-        messages = b.messages;
-        modelHub.selectForConversation(nextModel);
-        setMode(b.mode);
-        const selectedName = models.find(m=>m.id===modelSelect.value)?.name;
-        showNotice(nextModel !== b.model ? "原内置模型已停用，下一条消息将使用 "+selectedName+"。" :
-          nextModel !== modelSelect.value ? "原模型当前不可用，下一条消息将使用 "+selectedName+"。" : "");
-        attachment = null;
-        renderAttachment();
-        render();
-        paintHistory();
-        sidebar(false);
-        scrollEnd();
-      } catch (e) {
-        if (owner === user && auth === authEpoch && request === historyRequestEpoch) toast(e.message);
-      }
-    };
+    open.onclick = () => openConversation(h);
+    if(h.researchStatus){const tag=document.createElement("small");tag.className="history-research";tag.textContent=activeResearch(h.researchStatus)?"研究中":h.researchStatus==="completed"?"报告就绪":"可继续";open.setAttribute("aria-label",h.title);open.append(tag);}
     const del = document.createElement("button");
     del.className = "history-delete";
     del.innerHTML = icon("close");
@@ -563,30 +579,29 @@ async function refreshHistory() {
     if (owner === user && auth === authEpoch && request === historyListEpoch) toast(e.message);
   }
 }
-async function save(model,checkpoint = false,turn) {
+async function save(model) {
   if (!user || !messages.length) return;
   const conversation=id, epoch=authEpoch;
   const record = {title:promptText(messages[0]).slice(0,36), messages, mode, model};
-  if(checkpoint)record.messages=messages.map((m,i)=>i===messages.length-1?{...m,error:"研究在此处中断，可重新生成。"}:m);
   const snapshot = JSON.stringify(record);
   async function persist() {
     if (epoch!==authEpoch || !user) return;
     const body = JSON.parse(snapshot);
     const write = async (target,revision) => (await api("/api/history/"+target,{
-      method:"PUT", body:JSON.stringify({...body,revision})
+      method:"PUT", body:JSON.stringify({...body,messages:body.messages.map(target===conversation?historyMessage:copyForFork),revision})
     })).json();
     try {
-      let target=turn?.target || conversation, result;
+      let target=conversation, result;
       try { result=await write(target,revisions.get(target) ?? null); }
       catch (e) {
         if (e.status!==409) throw e;
-        target=crypto.randomUUID(); result=await write(target,null);
-        if(turn)turn.target=target;
+        target=crypto.randomUUID();body.messages=body.messages.map(copyForFork);result=await write(target,null);
         if (id===conversation && epoch===authEpoch) {
-          id=target; toast("另一窗口已变更原对话，本次回答已另存。");
+          id=target;messages=messages.map(copyForFork);chatURL(id);toast("另一窗口已变更原对话，本次回答已另存。");
         }
       }
       revisions.set(target,result.revision);
+      if(target===id && epoch===authEpoch)chatURL(id);
       if (epoch===authEpoch) await refreshHistory();
     } catch(e) { if (epoch===authEpoch && id===conversation) showNotice("历史记录未保存："+e.message); }
   }
@@ -625,6 +640,36 @@ async function verifyGuest() {
     const pass=await (await api("/api/guest/verify",{method:"POST",body:JSON.stringify({turnstileToken:token})})).json();
     guestExpires=pass.expires;
   } finally { verifying=false; }
+}
+async function launchResearch(response,selected,priorSubmission) {
+  busy=submittingResearch=true;enable();render();scrollEnd();
+  const jobId=priorSubmission?.jobId || crypto.randomUUID(),owner=user;
+  try {
+    await pendingSave;
+    let target=priorSubmission?.conversationId || id;
+    const body={jobId,model:selected.id,format:response.format,effort:$("#effort").value,searchEngine:$("#search-engine").value};
+    const sendJob=async()=>{
+      body.conversationId=target;body.revision=revisions.get(target)??null;
+      body.record={title:promptText(messages[0]).slice(0,36),model:selected.id,mode:"chat",messages:messages.slice(0,-1).map(target===id?historyMessage:copyForFork)};
+      response.submission={jobId,conversationId:target};
+      const serialized=JSON.stringify(body);
+      return (await api("/api/research",{method:"POST",body:serialized,keepalive:new Blob([serialized]).size<60000,signal:AbortSignal.timeout(45000)})).json();
+    };
+    chatURL(target);
+    let result;
+    try {result=await sendJob();}
+    catch(e){
+      if(e.status===409){target=crypto.randomUUID();result=await sendJob();toast("另一窗口已变更原对话，本次研究已另存。");}
+      else if(!e.status || e.status>=500){result=await sendJob();}
+      else throw e;
+    }
+    if(user!==owner)return;
+    if(id!==result.conversationId)messages=[...messages.slice(0,-1).map(copyForFork),response];
+    id=result.conversationId;chatURL(id);revisions.set(id,result.revision);
+    delete response.submission;delete response.activity;Object.assign(response,result.job);
+    modelHub.remember(selected.id);
+  }catch(e){response.error=e.message || "未能确认后台任务，请重试。";}
+  finally{busy=submittingResearch=false;enable();render();scrollEnd();researchClient.watch();await refreshHistory();}
 }
 async function generate(retry = false) {
   if (busy || loadingFile || verifying || waitingForModel()) return;
@@ -674,13 +719,13 @@ async function generate(retry = false) {
   };
   messages.push(response);
   canvas.beginTurn(id + "/" + (messages.length-1) + "/");
+  if(research){await launchResearch(response,selected,previousAnswer?.submission);return;}
   busy = true;
   controller = new AbortController();
   enable();
   render();
   scrollEnd();
-  const saveTurn={};
-  let timeout, frame=0, nextPaint=0, paintedLength=0, lastCheckpoint=0, checkpoint;
+  let timeout, frame=0, nextPaint=0, paintedLength=0;
   function paint(now){
     if(now<nextPaint){frame=requestAnimationFrame(paint);return;}
     const remaining=response.content.length-paintedLength;
@@ -695,7 +740,7 @@ async function generate(retry = false) {
   const waitClock = setInterval(()=>showElapsed($("#messages .message:last-child .wait-time"),response.startedAt),1000);
   const activeController = controller;
   const resetTimeout = duration => { clearTimeout(timeout); timeout = setTimeout(() => activeController.abort("timeout"), duration); };
-  resetTimeout(research ? 30*60000 : mode === "chat" ? 510000 : 180000);
+  resetTimeout(mode === "chat" ? 510000 : 180000);
   try {
     if (mode === "image") {
       const r = await api("/api/image", {
@@ -754,10 +799,6 @@ async function generate(retry = false) {
           );
         if (obj.activity) {
           const {stage}=obj.activity;
-          if(research && stage?.startsWith("research-")){
-            response.researchState=researchState(obj.activity,response.researchState);response.searched=true;
-            if(response.researchState.plan.length && !checkpoint && Date.now()-lastCheckpoint>45000){lastCheckpoint=Date.now();checkpoint=save(selected.id,true,saveTurn).finally(()=>{checkpoint=null;});}
-          }
           if (Array.isArray(obj.activity.sources)) response.sources = obj.activity.sources;
           if (stage==="search" || stage==="synthesis") response.searched=true;
           if (stage !== "waiting" || response.activity === "connecting") response.activity=stage;
@@ -806,7 +847,7 @@ async function generate(retry = false) {
     render(false,response);
     if (atEnd) scrollEnd(); else scroll.scrollTop=anchor;
     delete response.activity;
-    await save(selected.id,false,saveTurn);
+    await save(selected.id);
   }
 }
 async function readFile(file) {
@@ -918,7 +959,7 @@ $("#file").onchange = (e) => readFile(e.target.files[0]);
 $("#attach-file").onclick = () => {closeAdd();$("#file").click();};
 $("#research-shortcut").onclick=()=>{closeAdd();setResearch(!deepResearch);};
 $("#document-card").onclick = () => $("#file").click();
-$("#send").onclick = () => (busy ? controller.abort() : generate());
+$("#send").onclick = () => (busy ? controller?.abort() : generate());
 input.oninput = () => {
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 180) + "px";
@@ -957,7 +998,7 @@ document
   .forEach((e) => (e.onclick = () => e.closest("dialog").close()));
 $("#account").onclick = () => {
   if (busy) return;
-  $("#account-dialog").showModal();
+  researchClient.settings();$("#account-dialog").showModal();
 };
 $("#settings-login").onclick=()=>{$("#account-dialog").close();$("#login-dialog").showModal();};
 function readingFont(value) {
@@ -984,13 +1025,14 @@ $("#login-form").onsubmit = async (e) => {
     if (auth !== authEpoch) return;
     form.reset();
     $("#login-dialog").close();
-    reset();
+    const destination=new URL(location.href).searchParams.get("chat");reset();
     user = b.email;
     discoveringSession = false;
     account();
     await modelHub.authChanged(b.modelPreferences);
     await refreshHistory();
-    if (auth === authEpoch) toast("登录成功");
+    if(auth===authEpoch && researchId(destination))await openConversation({id:destination});
+    researchClient.watch();if (auth === authEpoch) toast("登录成功");
   } catch (err) {
     $("#login-error").textContent = err.message;
   } finally {
@@ -1088,6 +1130,9 @@ async function init() {
   }
   account();
   await refreshHistory();
+  const destination=new URL(location.href).searchParams.get("chat");
+  if(user && researchId(destination))await openConversation({id:destination});
+  researchClient.watch();
 }
 for (const [selector, name] of [
   ["#new-chat>span", "plus"],
@@ -1122,7 +1167,7 @@ function updateSearchControl() {
   $("#research-shortcut").setAttribute("aria-pressed",String(deepResearch));
   toggle.title = !user ? "登录后使用联网搜索" : useSearch ? "关闭按需联网" : "开启按需联网";
   $("#search-engine").disabled = !user || !useSearch;
-  $("#search-cost").textContent = deepResearch ? "模型按需检索，最多 100 次，可沿网页引用继续阅读。保持此页打开即可查看进度。" : !user ? "登录后可使用联网搜索。" : useSearch
+  $("#search-cost").textContent = deepResearch ? "模型按需检索，最多 100 次，可沿网页引用继续阅读。可关闭页面，回到原对话查看进度和下载报告。" : !user ? "登录后可使用联网搜索。" : useSearch
     ? "按需联网已开启，实际检索时使用站点余额。" : "开启「联网」可选择引擎，实际检索时使用站点余额。";
 }
 function setResearch(enabled){

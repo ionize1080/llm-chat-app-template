@@ -1,6 +1,7 @@
 import { publicURL } from "./search.mjs";
 import { MODELS, retiredModels } from "./shared.mjs";
 import { savedResearchState } from "./research-state.mjs";
+import { researchId } from "./research-config.mjs";
 import { formats } from "./file-format.mjs";
 import { parseRemoteModel } from "./catalog.mjs";
 
@@ -21,6 +22,7 @@ export function historyRecord(body) {
       if (formats.includes(m.format)) message.format = m.format;
       if (m.error) message.error = short(m.error,600);
       if (m.summary) message.summary = short(m.summary,12000);
+      if (researchId(m.researchJobId)) message.researchJobId=m.researchJobId;
       if (m.research === true) {message.research=true;message.researchState=savedResearchState(m.researchState);}
       if (m.search === true) {
         message.search = true;

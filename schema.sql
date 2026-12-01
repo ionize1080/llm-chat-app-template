@@ -1,6 +1,15 @@
+CREATE TABLE IF NOT EXISTS research_preferences (owner TEXT PRIMARY KEY, minutes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(updated DESC);
+CREATE TABLE IF NOT EXISTS research_jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, status TEXT NOT NULL, executor TEXT NOT NULL DEFAULT 'cloudflare', lease TEXT NOT NULL DEFAULT '', lease_until INTEGER NOT NULL DEFAULT 0, advancing INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 1, step_no INTEGER NOT NULL DEFAULT 0, minutes INTEGER NOT NULL, spent INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL, deadline INTEGER NOT NULL, updated INTEGER NOT NULL, progress TEXT NOT NULL, sources TEXT NOT NULL DEFAULT '[]', answer TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS research_jobs_conversation ON research_jobs(conversation_id,owner);
+CREATE INDEX IF NOT EXISTS research_jobs_status ON research_jobs(status,deadline);
+CREATE TABLE IF NOT EXISTS research_harness (name TEXT PRIMARY KEY, seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS research_harness_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS research_nonces_expiry ON research_harness_nonces(expires);
+CREATE INDEX IF NOT EXISTS research_jobs_claim ON research_jobs(executor,status,updated);
+CREATE TABLE IF NOT EXISTS research_job_data (job_id TEXT NOT NULL REFERENCES research_jobs(id) ON DELETE CASCADE, name TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY(job_id,name));
 CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, data TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS daily_usage (key TEXT PRIMARY KEY, used INTEGER NOT NULL);

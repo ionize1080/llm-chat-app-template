@@ -3,10 +3,10 @@ export function sqliteD1(db) {
   function prepare(sql, args = []) {
     const stmt = db.prepare(sql);
     return {
-      bind: (...values) => prepare(sql, values),
+      bind: (...values) => prepare(sql, values.map(v=>v instanceof ArrayBuffer ? new Uint8Array(v) : v)),
       first: () => stmt.get(...args) || null,
-      all: () => ({results:stmt.all(...args)}),
-      run: async () => stmt.run(...args),
+      all: () => ({results:stmt.all(...args),meta:{changes:db.prepare("SELECT changes() AS n").get().n}}),
+      run: async () => ({meta:stmt.run(...args)}),
     };
   }
   return {prepare, batch(statements) {

@@ -80,6 +80,7 @@
     <button id="settings-login" class="primary full-width">登录保存对话</button>
     <button id="browse-models" class="settings-row"><span data-icon="models"></span><span>模型库<small>查看和选择可用模型</small></span><span id="model-count" class="nav-count"></span></button>
     <button id="keys-open" class="settings-row"><span data-icon="key"></span><span>模型连接与 API 密钥<small>管理 BYOK 和自定义网关</small></span><span data-icon="arrow"></span></button>
+    <section id="research-settings" class="research-settings" hidden><label for="research-minutes">深度研究最大运行时长</label><div><input id="research-minutes" type="number" min="1" step="1" required value="60" inputmode="numeric"><span>分钟</span><button type="button" id="research-settings-save">保存</button></div><small>新任务和继续研究时使用此设置。暂停期间不计时。</small><small id="research-settings-status" role="status"></small></section>
     <label class="settings-row" for="reading-font"><span data-icon="book"></span><span>回答字体</span><select id="reading-font"><option value="reading">阅读衬线</option><option value="system">系统字体</option></select></label>
     <p id="quota-info" class="account-privacy"></p><button id="logout" class="secondary full-width">退出登录</button>
   </div></dialog>

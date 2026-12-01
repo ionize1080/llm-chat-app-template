@@ -19,6 +19,12 @@ A Chinese-first private AI workspace at https://llm.veaix.com, built with Cloudf
 - Markdown, sanitized HTML, math rendering, stop/retry, copy, export and light/dark modes.
 - Original mainland-China system policy and exact keyword patterns retained. Region comes only from Cloudflare request.cf.country; user-controlled overrides were removed. Checks cover full text, attached documents, image prompts and images. CN requests additionally use Workers AI semantic screening; failures deny generation, and CN answers are checked before being returned. This region buffers answers for screening rather than streaming unchecked text.
 
+## Background research
+
+Deep research returns a conversation-linked job as soon as the server saves the request. The status Oracle host runs `veaix-research.service` under systemd. It claims and renews short leases over outbound HTTPS and drives two research steps concurrently. Search and model calls use the site's existing Worker bindings. D1 keeps the plan, sources, search budget, partial report and elapsed time across process restarts. Cloudflare Workflows takes over after a lost lease. Settings defaults to 60 minutes per job and applies the account's new limit when a paused job resumes.
+
+The Oracle installation uses the two files under `deploy/oracle/`, Python 3 with the distribution's `cryptography` package, and an Ed25519 key at `/etc/veaix-research/status-signing.pem` owned by root with mode 0600. systemd passes this identity through `LoadCredential`. Register the raw 32-byte public key in base64 as `RESEARCH_STATUS_PUBLIC_KEY` in Wrangler. Verify operation with `systemctl status veaix-research` and `journalctl -u veaix-research`. The service logs job IDs, generations and step numbers.
+
 ## Development
 
 Node 22+ is required. This repository uses Wrangler and its pinned lockfile.

@@ -1,6 +1,6 @@
 import { before, after, beforeEach, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { pbkdf2Sync, randomUUID } from "node:crypto";
+import { pbkdf2Sync, randomUUID, generateKeyPairSync, sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { build } from "esbuild";
 import { chromium } from "playwright-core";
 import ts from "typescript";
 import { EMAIL } from "../src/account-models.mjs";
+import { harnessProof } from "../src/research-harness.mjs";
 import { MODELS, retiredModels } from "../src/shared.mjs";
 
 // Exercise the same workerd/D1 emulator that this project's pinned Wrangler uses.
@@ -17,6 +18,13 @@ const password = randomUUID(), salt = "local-ephemeral-salt";
 const [base, vision, qwen, paid] = MODELS;
 let runtime, db, browser, origin, page;
 const contexts = [], errors = [];
+const statusKeys=generateKeyPairSync("ed25519");
+async function harness(action,data={}){
+  const time=String(Date.now()),nonce=randomUUID(),path="/api/internal/research/"+action;
+  const signature=sign(null,Buffer.from(harnessProof(time,nonce,path,data)),statusKeys.privateKey).toString("base64");
+  const result=await fetch(origin+path,{method:"POST",headers:{"content-type":"application/json","x-research-time":time,"x-research-nonce":nonce,"x-research-signature":signature},body:JSON.stringify(data)});
+  assert.equal(result.status,200);return result.json();
+}
 
 async function localUpstream(request) {
   const url = new URL(request.url);
@@ -34,12 +42,13 @@ async function localUpstream(request) {
 }
 before(async () => {
   const {config} = ts.parseConfigFileTextToJson("wrangler.jsonc", await readFile(new URL("../wrangler.jsonc",import.meta.url),"utf8"));
-  const bundle = await build({absWorkingDir:root, entryPoints:["src/worker.mjs"],bundle:true,format:"esm",write:false});
+  const bundle = await build({absWorkingDir:root, entryPoints:["test/research-runtime.mjs"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false});
   runtime = new Miniflare(convertV4MiniflareOptions({
     host:"127.0.0.1", port:0, modules:true, script:bundle.outputFiles[0].text, cf:{country:"SG"},
     compatibilityDate:config.compatibility_date, compatibilityFlags:config.compatibility_flags,
     assets:{directory:fileURLToPath(new URL("../public/",import.meta.url)),binding:"ASSETS",run_worker_first:["/api/*"],routerConfig:{has_user_worker:true}},
-    bindings:{AUTH_SALT:salt,AUTH_HASH:pbkdf2Sync(password,salt,100000,32,"sha256").toString("hex"),
+    workflows:{RESEARCH:{name:"veaix-test-research",className:"DeepResearchWorkflow"}},
+    bindings:{RESEARCH_STATUS_PUBLIC_KEY:statusKeys.publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("base64"),AUTH_SALT:salt,AUTH_HASH:pbkdf2Sync(password,salt,100000,32,"sha256").toString("hex"),
       TURNSTILE_SITEKEY:"local-widget",TURNSTILE_SECRET:"local-fixture",BYOK_ENCRYPTION_KEY:"ab".repeat(32)},
     d1Databases:["DB"], ratelimits:Object.fromEntries(config.ratelimits.map(r =>
       [r.name,{namespace_id:r.namespace_id,simple:{limit:1000,period:60}}])), outboundService:localUpstream,
@@ -67,7 +76,7 @@ async function newPage(viewport = {width:1280,height:850}) {
 }
 beforeEach(async () => {
   // All bindings belong to the disposable local runtime.
-  for (const name of ["recent_models","conversations","sessions","byok_keys","model_connections"])
+  for (const name of ["research_harness","research_preferences","recent_models","conversations","sessions","byok_keys","model_connections"])
     await db.prepare("DELETE FROM " + name).run();
   page = await newPage();
 });
@@ -437,32 +446,58 @@ test("a completed animation runs in isolation, switches to exact source, replays
   await page.keyboard.press("Escape"); assert(await panel.isHidden());
 });
 
-test("research launches from the add menu, saves the source trail and offers all report formats on reload",async()=>{
-  await visit(page);await login(page);
-  const parent="https://publisher.example.org/overview",child="https://publisher.example.org/primary";
-  const sources=[{url:parent,title:"概览",read:true},{url:child,title:"原始记录",via:parent,read:true}];
-  let payload;
-  const answer="# 研究报告\n\n## 发现\n\n见[原始记录]("+child+")。";
-  await page.route("**/api/chat",route=>{
-    payload=route.request().postDataJSON();
-    const activity={plan:["检索","阅读原文"],searches:1,pages:2,count:2,sources};
-    const events=[{activity:{...activity,stage:"research-search",detail:"公共资料"}},{activity:{...activity,stage:"research-read",detail:"publisher.example.org"}},{activity:{...activity,stage:"research-synthesis"}},{response:answer,sources}];
-    return route.fulfill({contentType:"text/event-stream",body:events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")+"data: [DONE]\n\n"});
-  });
+
+test("Oracle research survives switching, all tabs closing, pause and resume, and downloads the saved report",async()=>{
+  assert.equal((await harness("claim")).work,null);
+  await visit(page);await login(page);await account(page);
+  const minutes=page.locator("#research-minutes");await page.waitForFunction(()=>!document.querySelector("#research-minutes").disabled);
+  assert.equal(await minutes.inputValue(),"60");await minutes.fill("90");
+  await page.locator("#research-settings-save").click();await page.locator("#research-settings-status").getByText("已保存").waitFor();
+  await page.locator("#account-dialog .dialog-close").click();
   await page.locator("#upload").click();await page.locator("#research-shortcut").click();
-  assert.equal(await page.locator("#research-mode").inputValue(),"deep");assert(await page.locator("#web-search").innerText().then(t=>t.includes("深度研究")));
-  const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/") && !r.request().postDataJSON().messages.at(-1).error);
+  const submitted=responseFor(page,"/api/research");
   await page.locator("#input").fill("研究一个问题");await page.locator("#input").press("Enter");
-  assert.equal((await saved).status(),200);assert.equal(payload.research,true);assert.equal(payload.format,"md");
-  await visit(page);await page.locator(".history-row>button").first().click();
+  const received=await submitted;assert.equal(received.status(),202,await received.text());
+  const task=await received.json(),chat="/?chat="+task.conversationId;
+  assert.equal(task.job.researchJob.executor,"oracle-status");assert.equal(task.job.researchJob.minutes,90);
+  const first=(await harness("claim")).work;assert((await harness("advance",first)).more);
+  const second=(await harness("claim")).work;assert((await harness("advance",second)).more);
+  const obsolete=(await harness("claim")).work;
+  await page.locator("#new-chat").click();await page.getByRole("button",{name:"研究一个问题",exact:true}).click();
+  await page.getByRole("button",{name:"暂停研究"}).click();await page.getByText("研究已暂停",{exact:true}).waitFor();
+  assert.equal((await harness("advance",obsolete)).accepted,false);
+  const context=page.context();await page.close();page=await context.newPage();await visit(page,chat);
+  await page.getByRole("button",{name:"继续研究"}).click();await page.getByRole("button",{name:"暂停研究"}).waitFor();
+  await page.close();assert.equal(context.pages().length,0);
+  for(let i=0;i<15;i++){const w=(await harness("claim")).work;if(!w)break;assert((await harness("advance",w)).accepted);}
+  const stored=await db.prepare("SELECT status,step_no FROM research_jobs WHERE id=?").bind(first.id).first();
+  assert.equal(stored.status,"completed");assert(stored.step_no>0);
+  page=await context.newPage();await visit(page,chat);await page.getByText("报告已完成",{exact:true}).waitFor();
   const progress=page.locator(".research-progress");await progress.locator("summary").click();assert.match(await progress.innerText(),/1 次检索 · 2 页已读/);
-  await page.locator(".sources summary").click();assert.equal(await page.locator(".source-parent").getAttribute("href"),parent);
+  await page.locator(".sources summary").click();assert.equal(await page.locator(".source-parent").getAttribute("href"),"https://publisher.example.org/overview");
   const card=page.locator(".artifact-card");assert.deepEqual(await card.locator("select option").evaluateAll(xs=>xs.map(x=>x.value)),["","docx","pdf","pptx","xlsx"]);
   const file=page.waitForEvent("download");await card.getByRole("button",{name:"下载",exact:true}).click();
-  assert.equal(await readFile(await (await file).path(),"utf8"),answer);
+  assert.match(await readFile(await (await file).path(),"utf8"),/研究报告[\s\S]*primary/);
+  for(const format of ["docx","pptx","pdf","xlsx"]){
+    const event=page.waitForEvent("download",{timeout:20000});await card.locator("select").selectOption(format);
+    const downloaded=await event,bytes=await readFile(await downloaded.path());
+    assert(downloaded.suggestedFilename().endsWith("."+format));assert(bytes.length>500);
+    if(format==="pdf")assert.equal(bytes.subarray(0,5).toString(),"%PDF-");
+    else assert(bytes.includes(Buffer.from(({docx:"word/document.xml",pptx:"ppt/presentation.xml",xlsx:"xl/workbook.xml"})[format])));
+  }
   await card.getByRole("button",{name:"预览",exact:true}).click();assert(await page.locator(".preview-document").isVisible());
 });
-
+test("Cloudflare Workflow finishes a job with all browser tabs closed when Oracle is offline",async()=>{
+  await visit(page);await login(page);
+  await page.locator("#upload").click();await page.locator("#research-shortcut").click();
+  const submitted=responseFor(page,"/api/research");await page.locator("#input").fill("云端后台完成验收");await page.locator("#input").press("Enter");
+  const received=await submitted;assert.equal(received.status(),202,await received.text());const task=await received.json();
+  assert.equal(task.job.researchJob.executor,"cloudflare");const c=page.context();await page.close();
+  for(let n=0;n<70;n++){const r=await db.prepare("SELECT status FROM research_jobs WHERE id=?").bind(task.job.researchJobId).first();if(r.status==="completed")break;await new Promise(resolve=>setTimeout(resolve,250));}
+  page=await c.newPage();await visit(page,"/?chat="+task.conversationId);
+  await page.getByText("报告已完成",{exact:true}).waitFor({timeout:5000});
+  assert(await page.getByRole("button",{name:"下载",exact:true}).isVisible());
+});
 test("public summaries update separately, terminal SSE releases a still-open socket and plain answers stay inline",async()=>{
   await visit(page); await login(page);
   await page.evaluate(()=>{
