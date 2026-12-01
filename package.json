@@ -36,6 +36,8 @@
     "build": "node build.mjs"
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "1.4.0",
+    "@cloudflare/puppeteer": "2.0.1",
     "@embedpdf/fonts-sc": "1.0.0",
     "agents": "0.34.1",
     "docx": "9.16.2",

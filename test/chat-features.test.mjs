@@ -72,3 +72,24 @@ test("closed file blocks round trip into real Office archives with editable Unic
     assert(zip.file("[Content_Types].xml"));assert(zip.file("_rels/.rels"));assert.match(await zip.file(path).async("string"),/下一步/);
   }
 });
+
+test("PowerPoint embeds the chart workbook, correct zero-based column axis, slide links and presenter notes",async()=>{
+  const ctx={Blob,Uint8Array,ArrayBuffer,TextEncoder,TextDecoder,Promise,setTimeout,clearTimeout,setImmediate,console};
+  ctx.window=ctx;ctx.self=ctx;vm.createContext(ctx);
+  vm.runInContext(await readFile(new URL("../public/office/pptxgen.bundle.js",import.meta.url),"utf8"),ctx);
+  const source='# Sample\n## Sample\nShort subtitle\n## Trend\n```veaix-chart\n{"type":"bar","title":"Trend","unit":"%","labels":["A","B"],"series":[{"name":"Share","values":[82,93]}]}\n```\nChange is $\\frac{93}{82}\\approx 1.13$.\n> Notes: [Record](https://reports.example.org/data)';
+  const secondChart='\n```veaix-chart\n{"type":"bar","title":"Orders","unit":"orders","labels":["A","B"],"series":[{"name":"Orders","values":[1000,1500]}]}\n```';
+  const multi=source+secondChart+'\nAdditional details from a [publication](https://reports.example.org/other).';
+  const pair=await presentation(multi,ctx.PptxGenJS,ctx.JSZip),paired=await ctx.JSZip.loadAsync(new Uint8Array(await pair.arrayBuffer()));
+  const pairParts=paired.file(/^ppt\/charts\/chart\d+\.xml$/);assert.equal(pairParts.length,2);
+  assert((await Promise.all(pairParts.map(part=>part.async("string")))).some(chart=>chart.includes("<c:v>1500</c:v>")));
+  assert.equal((await paired.file("ppt/slides/slide2.xml").async("string")).match(/<c:chart\b/g).length,2);
+  assert((await paired.file("ppt/notesSlides/notesSlide2.xml").async("string")).includes("https://reports.example.org/other"));
+  const overflow=slides(multi+secondChart.repeat(4));assert.deepEqual(overflow.map(p=>p.items.filter(b=>b.kind==="chart").length),[0,4,2]);
+  const blob=await presentation(source,ctx.PptxGenJS,ctx.JSZip),zip=await ctx.JSZip.loadAsync(new Uint8Array(await blob.arrayBuffer()));
+  assert(!Object.values(zip.files).some(entry=>entry.dir));const parts=zip.file(/^ppt\/charts\/chart\d+\.xml$/);assert.equal(parts.length,1);assert(Object.keys(zip.files).some(n=>n.startsWith("ppt/embeddings/") && n.endsWith(".xlsx")));
+  const chart=await parts[0].async("string");assert.match(chart,/<c:min val="0"/);assert.match(chart,/<c:v>93<\/c:v>/);
+  const slide=await zip.file("ppt/slides/slide2.xml").async("string");assert(!slide.includes("\\frac"));assert(slide.includes("93 / 82"));
+  assert((await zip.file("ppt/slides/_rels/slide2.xml.rels").async("string")).includes("https://reports.example.org/data"));
+  assert((await zip.file("ppt/notesSlides/notesSlide2.xml").async("string")).includes("https://reports.example.org/data"));
+});

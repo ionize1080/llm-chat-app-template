@@ -1,5 +1,5 @@
 import { forbidden } from "./moderation.mjs";
-import { cleanAnswer, extractText, REFUSAL } from "./shared.mjs";
+import { cleanAnswer, extractText, MODELS, REFUSAL } from "./shared.mjs";
 
 // Only absolute public web URLs can appear in citations.
 export function publicURL(value) {
@@ -79,7 +79,7 @@ export function normalizeSources(items, cn, query = "", limit = 5) {
 }
 
 export async function searchJSON(env, instruction, input, tokens) {
-  const result = await env.AI.run("@cf/zai-org/glm-4.7-flash", {
+  const result = await env.AI.run(MODELS[0].id, {
     messages: [{ role: "system", content: instruction }, { role: "user", content: input }],
     max_completion_tokens: tokens,
     chat_template_kwargs: { enable_thinking: false },
@@ -90,7 +90,11 @@ export async function searchJSON(env, instruction, input, tokens) {
 const batchSize = 5;
 export const maxSearchResults = 20;
 const queryText = value => typeof value === "string" ? value.trim().slice(0, 300) : "";
-const normalizeQuery = value => value.trim().normalize("NFC").replace(/\s+/g, " ");
+const normalizeQuery = value => value.trim().normalize("NFKC").replace(/\s+/g, " ");
+function cacheQuery(value){
+  const normalized=normalizeQuery(value);
+  return /["“”]|https?:\/\//i.test(normalized)?normalized:normalized.toLowerCase();
+}
 export function publicSearchText(content) {
   return String(content || "").split("<uploaded_document")[0]
     .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[a-zA-Z0-9]{16,}|eyJ[\w-]{12,}\.[\w-]+\.[\w-]+)\b/g,"[redacted]")
@@ -100,9 +104,9 @@ export function publicSearchText(content) {
 }
 const publicPrompt=publicSearchText;
 
-async function cacheSlot(origin, scope, parts, ttl) {
+export async function cacheSlot(origin, scope, parts, ttl) {
   if (!scope || !origin || !globalThis.caches?.default || !ttl) return {};
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([scope, ...parts])));
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([scope, ttl, ...parts])));
   const hash = Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, "0")).join("");
   const key = new Request(new URL("/api/_search-cache/v1/" + hash, origin));
   const cache = caches.default;
@@ -113,9 +117,9 @@ async function cacheSlot(origin, scope, parts, ttl) {
   }};
 }
 
-function searchLifetime(question) {
+export function searchLifetime(question) {
   if (/重新(?:查|搜)|再查一次|刷新数据|search again|fresh search|right now|实时|real[ -]?time/i.test(question)) return 0;
-  return /今日|今天|现在|最新|新闻|行情|股价|天气|current|latest|today|weather|price|news/i.test(question) ? 90 : 600;
+  return /今日|今天|现在|最新|新闻|行情|股价|汇率|净值|收益率|天气|current|latest|today|weather|price|news/i.test(question) ? 90 : 600;
 }
 
 // A valid negative planner answer may still miss terse, time-sensitive queries.
@@ -140,17 +144,17 @@ function matchingTerms(text) {
   return [...new Set(words)];
 }
 
-async function reviewEvidence(env, question, queries, candidates, selected, remaining, date) {
+async function reviewEvidence(env, question, queries, candidates, selected, remaining, date, decide) {
   const summaries = selected.map(({title,url}) => ({title,url}));
   try {
-    const result = await searchJSON(env, reviewInstructions, JSON.stringify({
+    const result = await decide(env, reviewInstructions, JSON.stringify({
       date, question, previousQueries: queries, alreadySelected: summaries, remaining,
       candidates: candidates.map(({title,url,description},id) => ({id,title,url,excerpt:description.slice(0,750)})),
     }), 240);
     if (Array.isArray(result.ids) && result.ids.every(id => Number.isInteger(id) && candidates[id])) {
       return {sources: [...new Set(result.ids)].map(id => candidates[id]), next: queryText(result.nextQuery)};
     }
-  } catch { /* Rank locally if inference is unavailable. */ }
+  } catch(error) { if(decide!==searchJSON)throw error; }
   const terms = matchingTerms(queries.join(" "));
   const ranked = candidates.map(source => {
     const title = (source.title + " " + source.url).toLowerCase();
@@ -180,7 +184,7 @@ export function searchIntent(text) {
     fresh:currentAffairs(question)};
 }
 export async function webSearch(env, text, cn, checkQuery, engine, options = {}) {
-  const {history = [], scope, origin, signal, progress = () => {}} = options;
+  const {decide=searchJSON, history = [], scope, origin, signal, progress = () => {}} = options;
   const question = publicPrompt(text).slice(0, 1200);
   const hasAttachment = text.includes("<uploaded_document") || options.image === true;
   // Past answers can quote an attachment. Keep them out of search planning.
@@ -189,17 +193,18 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
     .map(m => ({role:m.role,text:publicPrompt(m.content).slice(0,400)})).filter(m => m.text);
   const single = ["exa", "linkup", "ceramic"].includes(engine);
   const channel = single ? engine : "auto";
-  const ttl = searchLifetime(question);
+  const ttl = Math.min(searchLifetime(question),searchLifetime(options.lookup||""));
   const date = new Date().toISOString().slice(0,10);
   const {optOut, explicit, fresh:current} = searchIntent(text);
   if (optOut) return {searched:false,sources:[]};
   const fresh = !hasAttachment && current;
   const lookup = queryText(publicSearchText(options.lookup));
   const mustSearch = explicit || fresh || options.requested;
-  const resultSlot = await cacheSlot(origin, scope, ["answer-evidence-v3",cn,channel,date,normalizeQuery(question),context,hasAttachment,lookup,!!options.requested,!!options.deep], ttl);
+  const resultSlot = await cacheSlot(origin, scope, ["answer-evidence-v4",options.decisionKey,cn,channel,options.deep?(options.sequence||0)%2:0,options.limit||batchSize,date,normalizeQuery(question),context,hasAttachment,lookup,!!options.requested,!!options.deep], ttl);
   signal?.throwIfAborted();
   if (resultSlot.hit) {
     console.log(JSON.stringify({event:"web_search",resultCache:"hit",upstream:0}));
+    options.onCache?.("search",true);
     return resultSlot.hit;
   }
   const direct = {searched:false, sources:[]};
@@ -207,12 +212,13 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
   let query = question.slice(0,300), alternate = "", degraded = false;
   if (lookup) query = lookup;
   else try {
-    const plan = await searchJSON(env, planInstructions, JSON.stringify({date,recentConversation:context,hasAttachment,question}), 220);
+    const plan = await decide(env, planInstructions, JSON.stringify({date,recentConversation:context,hasAttachment,question}), 220);
     if (plan.search === false && !mustSearch) { await resultSlot.put?.(direct); return direct; }
     if (!mustSearch && plan.search !== true) throw new Error("Invalid search decision");
     query = queryText(plan.query) || query;
     alternate = queryText(plan.alternate);
-  } catch {
+  } catch(error) {
+    if(options.decide)throw error;
     degraded = true;
     if (!mustSearch && !/搜索|搜一下|查[找询一]|查证|核实|官网|来源|最新|近期|新闻|目前|走势|实时|今天|价格|search|look up|verify|sources?|latest|today|current|price|https?:\/\//i.test(question)) return direct;
   }
@@ -238,24 +244,30 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
     }
     queries.push(query);
     await progress({stage:"search",round:round+1});
-    const batch = await cacheSlot(origin, scope, ["batch",cn,provider,normalized], ttl);
+    const limit=Math.min(batchSize,options.limit||batchSize);
+    const batch = await cacheSlot(origin, scope, ["batch",cn,provider,cacheQuery(query),limit], ttl);
     signal?.throwIfAborted();
     let rows = batch.hit;
+    if(!rows && limit<batchSize){
+      const full=await cacheSlot(origin,scope,["batch",cn,provider,cacheQuery(query),batchSize],ttl);
+      if(full.hit)rows=full.hit.slice(0,limit);
+    }
+    options.onCache?.("search",!!rows);
     if (rows) batchHits++;
     else {
       try {
-        await dailyAllowance(env, "search", 200);
+        if(!options.approvedResearch)await dailyAllowance(env, "search", 200);
         signal?.throwIfAborted();
         upstream++;
         budget.upstream = (budget.upstream || 0) + 1;
         const response = await env.AI.websearch({
-          gatewayId:env.AI_GATEWAY_ID, provider, limit:batchSize,
+          gatewayId:env.AI_GATEWAY_ID, provider, limit,
           query:cn ? query + " (site:gov.cn OR site:edu.cn OR site:news.cn OR site:people.com.cn OR site:developers.cloudflare.com OR site:developer.mozilla.org OR site:docs.python.org OR site:learn.microsoft.com)" : query,
         });
         if (!response.ok) throw new Error("Search provider unavailable");
         const data = await response.json();
         if (!Array.isArray(data.items)) throw new Error("Invalid search response");
-        rows = data.items.slice(0,batchSize).map(({title,url,description}) => ({
+        rows = data.items.slice(0,limit).map(({title,url,description}) => ({
           title:String(title||"").slice(0,180), url:String(url||"").slice(0,2048), description:String(description||"").slice(0,2200), engine:provider
         }));
         if (rows.length) await batch.put?.(rows);
@@ -273,7 +285,7 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
     const candidates = normalizeSources([...selected,...rows], cn, question, maxSearchResults).slice(selected.length);
     if (options.deep) { selected.push(...candidates); break; }
     const remaining = budget.batches * batchSize;
-    const review = await reviewEvidence(env, question, queries, candidates, selected, remaining, date);
+    const review = await reviewEvidence(env, question, queries, candidates, selected, remaining, date, decide);
     selected.push(...review.sources);
     degraded ||= !!review.degraded;
     query = review.next;

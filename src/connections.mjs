@@ -77,7 +77,7 @@ export async function manageConnections(env,owner,action,input,signal) {
 export function connectionCards(list) {
   return list.flatMap(c=>c.models.map(m=>({ id:"custom:"+c.id+":"+m.id, provider:"custom", sourceModel:m.id,
     name:m.id, note:c.name+" · "+new URL(c.endpoint).hostname, paid:true, available:true, requiresLogin:true,
-    vision:false, maxOutputTokens:c.maxOutputTokens || m.maxOutputTokens || null, protocol:c.protocol })));
+    vision:c.protocol==="anthropic" && /^claude-(?:opus|sonnet|haiku)-[45](?:[.-]|$)/i.test(m.id), maxOutputTokens:c.maxOutputTokens || m.maxOutputTokens || null, protocol:c.protocol })));
 }
 export async function resolveConnection(env,owner,id) {
   const match = /^custom:([a-f0-9-]{36}):(.+)$/.exec(id);

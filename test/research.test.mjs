@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {researchEvidence,researchLimit} from "../src/research.mjs";
+import {researchEvidence,researchLimit,advanceResearch,newInvestigation} from "../src/research.mjs";
 import {historyRecord} from "../src/history.mjs";
 import {filesIn,requestedFormat} from "../src/file-format.mjs";
 import {slides} from "../src/office.mjs";
@@ -24,14 +24,14 @@ test("research follows relative citations, keeps their parent, stops on sufficie
   assert.deepEqual(calls,[seed,"https://journal.example.org/data/sample"]);assert.deepEqual(actions,["public study"]);assert.equal(stages.at(-1),"research-synthesis");
   assert(!questions.join("").includes("attachment secret"));assert(!questions.join("").includes("private assistant summary"));
 });
-test("research enforces the 100-query and 100-source ceilings while the planner still requests work",async()=>{
+test("research without an approval channel stops collection after the first 100 unique sources",async()=>{
   let requested=0;
   const r=await researchEvidence({},[user("Compare independent records")],options(),{
     decide:async()=>({plan:["Check records"],action:"search",query:"query "+(++requested)}),
     lookup:async(_,q,cn,check,engine,o)=>({sources:[{title:o.lookup,url:"https://records.example.org/"+requested,description:"evidence"}]}),
     read:async(_,url)=>({status:200,finalUrl:url,content:"Confirmed public record"})
   });
-  assert.equal(r.searches,researchLimit);assert.equal(r.sources.length,100);assert.equal(r.pages,1);
+  assert.equal(r.searches,researchLimit);assert.equal(r.sources.length,100);assert.equal(r.pages,0);
 });
 test("a stopped research turn does not open the next page; unread / failed pages never count as read",async()=>{
   const c=new AbortController(),steps=[];
@@ -48,7 +48,7 @@ test("a stopped research turn does not open the next page; unread / failed pages
 test("persisted research retains source relationships, ordinary histories keep their prior cap",()=>{
   const sources=Array.from({length:105},(_,n)=>({url:seed+"?n="+n,title:"S",read:true,via:seed}));
   const record=historyRecord({messages:[{role:"assistant",content:"ok",sources,research:true,researchState:{stage:"research-synthesis",searches:101,pages:2,history:[]}},{role:"assistant",content:"ordinary",sources}]});
-  assert.equal(record.messages[0].sources.length,100);assert.equal(record.messages[0].sources[1].via,seed);assert.equal(record.messages[1].sources.length,20);assert.equal(record.messages[0].researchState.searches,100);
+  assert.equal(record.messages[0].sources.length,100);assert.equal(record.messages[0].sources[1].via,seed);assert.equal(record.messages[1].sources.length,20);assert.equal(record.messages[0].researchState.searches,101);
 });
 test("export formats preserve slide counts, worksheet names, numbers and ordinary Markdown responses",()=>{
   const slidesInput="# Deck\nPreface\n\n## One\nShort\n\n## Two\nFinal";
@@ -74,4 +74,36 @@ test("three unsuccessful reads try an available source on a different publisher 
     read:async(_,url)=>{visits.push(url);return url===alternative?{status:200,content:"Archived public findings of the original study.",finalUrl:url}:{status:404};}
   });
   assert.equal(visits.length,4);assert.equal(visits.at(-1),alternative);assert.equal(result.pages,1);
+});
+
+test("99 sources leaves one slot for a batch, reading a known URL is free and linked new sources are gated",async()=>{
+  const c=newInvestigation(),opts={...options(),approvals:true};c.items=99;c.phase="act";c.action={action:"search",query:"last source"};
+  const target="https://records.example.org/document",extra="https://records.example.org/linked";
+  await advanceResearch({},[user("Investigate")],opts,c,{lookup:async(_e,_q,_cn,_m,_eng,o)=>{
+    assert.equal(o.limit,1);return {sources:[{url:target,title:"Last"}, {url:"https://records.example.org/excess",title:"Unexpected upstream extra"}]};}});
+  assert.equal(c.items,100);assert.equal(c.evidence.length,1);
+  c.phase="act";c.action={action:"read",id:0};
+  await advanceResearch({},[user("Investigate")],opts,c,{read:async()=>({status:200,content:"Consult the [linked publication]("+extra+") for the source data."})});
+  assert.equal(c.items,100);assert.equal(c.pages,1);c.phase="act";c.action={action:"read",id:c.candidates.find(x=>x.url===extra).id};
+  await advanceResearch({},[user("Investigate")],opts,c,{read:assert.fail});assert.equal(c.phase,"approval");
+});
+test("PPT format recognises natural Chinese requests and includes every slide when a model nests equal fences",()=>{
+  assert.equal(requestedFormat("请对数据做深入研究，给出中文研究报告（PPT）"),"pptx");
+  assert.equal(requestedFormat("怎样制作PPT？"),"");
+  const code='```veaix-pptx\n# 研究报告\n## 研究报告\n简介\n## 增长\n```veaix-chart\n{"type":"bar","labels":["甲","乙"],"series":[{"name":"示例","values":[0,-2]}]}\n```\n> Notes: 这是示例。\n## 结论\n结论文字\n```';
+  const files=filesIn(code,false,"pptx");assert.equal(files.length,1);assert.equal(files[0].end,code.length);
+  const deck=slides(files[0].content);assert.equal(deck.length,3);assert.equal(deck[1].items[0].chart.series[0].values[1],-2);assert.deepEqual(deck[1].notes,["这是示例。"]);
+});
+
+test("page cache shares raw pages only within scope and freshness, explicit refresh rereads",async t=>{
+  const memo=new Map(),original=globalThis.caches;
+  globalThis.caches={default:{match:async req=>memo.get(req.url)?.clone(),put:async(req,res)=>memo.set(req.url,res.clone())}};
+  t.after(()=>{if(original)globalThis.caches=original;else delete globalThis.caches;});
+  let read=0;const results=[];
+  for(const [q,scope] of [["Research A","A"],["Research B","A"],["Research A","B"],["最新资料","A"],["重新搜索资料","A"]]){
+    const c=newInvestigation();c.candidates=[{id:0,title:"Document",url:seed,depth:0}];c.action={action:"read",id:0};c.phase="act";
+    await advanceResearch({},[user(q)],{...options(),scope},c,{read:async()=>{read++;return {status:200,content:"An independently verified paragraph from a public source."};}});
+    results.push(c.cache.pageHits);
+  }
+  assert.equal(read,4);assert.deepEqual(results,[0,1,0,0,0]);
 });

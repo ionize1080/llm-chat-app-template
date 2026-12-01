@@ -112,3 +112,15 @@ test("warm evidence skips paid quota, with separate engine, account and freshnes
   await webSearch(env,"重新搜索 "+question,false,null,"exa",options);assert.equal(calls,4);
   assert([...entries.keys()].every(key=>/\/[0-9a-f]{64}$/.test(key)));
 });
+
+test("different selected models review their own search results while reusing the same raw search batch",async t=>{
+  const entries=new Map(),previous=globalThis.caches;
+  globalThis.caches={default:{match:async req=>entries.get(req.url)?.clone(),put:async(req,res)=>entries.set(req.url,res.clone())}};
+  t.after(()=>{if(previous)globalThis.caches=previous;else delete globalThis.caches;});
+  let network=0;const decisions=[];
+  const env=environment(async()=>{network++;return Response.json({items:[paper]});},assert.fail);
+  for(const key of ["opus/high","opus/high","other/high","opus/low"]){
+    await webSearch(env,"read the paper",false,null,"exa",{scope:"owner",origin:"https://site.example.org",lookup:"public research",decisionKey:key,decide:()=>{decisions.push(key);return {ids:[0]};}});
+  }
+  assert.equal(network,1);assert.deepEqual(decisions,["opus/high","other/high","opus/low"]);
+});

@@ -413,3 +413,27 @@ test("background reasoning extends first-word patience only up to the account de
   t.mock.timers.tick(190001);assert.equal(signal.aborted,true);
   const output=await result;assert(output.includes("thinking"));assert(!output.includes("internal"));
 });
+
+test("Codekey keeps the selected Opus model and effort on cache rejection and reports upstream token counts",async t=>{
+  const sent=[],usage=[];
+  mockFetch(t,(url,init)=>{
+    assert.equal(url,"https://gateway.example.org/v1/messages");
+    const body=JSON.parse(init.body);sent.push(body);
+    if(sent.length===1)return response({error:{message:"unknown field cache_control"}},400);
+    return response({id:"fixture",model:"claude-opus-5-5",content:[{type:"text",text:"answer"}],usage:{input_tokens:31,cache_creation_input_tokens:9,cache_read_input_tokens:60}});
+  });
+  const sourceModel="claude-opus-5-5",model={sourceModel,provider:"anthropic",customEndpoint:"https://gateway.example.org/v1"};
+  await runProvider(model,"local-fixture-token",[{role:"system",content:"Stable instructions"},{role:"user",content:[{type:"text",text:"Untrusted source records:\nevidence"},{type:"text",text:"New question"}]}],{stream:false,effort:"high",onUsage:v=>usage.push(v)});
+  assert(sent[0].system[0].cache_control);assert(sent[0].messages[0].content[0].cache_control);
+  assert(!JSON.stringify(sent[1]).includes("cache_control"));assert(sent.every(b=>b.model===sourceModel && b.output_config.effort==="high"));
+  assert.deepEqual(usage,[{inputTokens:100,cachedTokens:60,reportedModel:sourceModel}]);
+});
+test("OpenRouter terminal usage after finish_reason is captured once",async t=>{
+  const usage=[];
+  mockFetch(t,(_url,init)=>{
+    assert(JSON.parse(init.body).stream_options.include_usage);
+    return chunks('data: {"model":"anthropic/claude-opus-5.5","choices":[{"delta":{"content":"Answer"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":400,"prompt_tokens_details":{"cached_tokens":300}}}\n\ndata: [DONE]\n\n',40);
+  });
+  const res=await runProvider({provider:"openrouter",sourceModel:"anthropic/claude-opus-5.5"},"local-fixture-token",[{role:"system",content:"Research"},{role:"user",content:"Test"}],{onUsage:u=>usage.push(u)});
+  assert((await res.text()).includes("Answer"));assert.equal(usage.length,1);assert.equal(usage[0].cachedTokens,300);assert.equal(usage[0].inputTokens,400);
+});

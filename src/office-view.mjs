@@ -1,3 +1,4 @@
+import {openDeck} from "./pptx-file.mjs";
 import { blocks, slides, slideGeometry, documentFile, safeLink } from "./office.mjs";
 import { calculatedSheets, workbookSheets } from "./workbook.mjs";
 import { pdfFile } from "./pdf-output.mjs";
@@ -56,7 +57,7 @@ export function officeView(view,file) {
   prev.type=next.type="button";label.setAttribute("aria-live","polite");nav.append(prev,label,next);
   const zoom=el("select");zoom.setAttribute("aria-label","预览缩放");
   for(const [value,name] of [["fit","适应宽度"],["1","100%"],["1.25","125%"],["1.5","150%"]])zoom.add(new Option(name,value));
-  nav.append(zoom);
+  const zoomWrap=el("div");zoomWrap.className="select-wrap";zoomWrap.append(zoom);nav.append(zoomWrap);
   zoom.onchange=()=>{if(fitWord){fitWord();return;}
     const width={pptx:1280,pdf:794,xlsx:900}[file.format]||794;
     pageHost.style.width=zoom.value==="fit"?"":Math.round(width*Number(zoom.value))+"px";
@@ -69,7 +70,25 @@ export function officeView(view,file) {
     nav.onkeydown=e=>{if(e.target===zoom)return;if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();go(e.key==="ArrowLeft"?-1:1);}};
     state();draw();
   }
-  if(file.format==="pptx"){
+  let deckViewer;
+  if(file.format==="pptx" && !file.draft){
+    const sheet=el("div");sheet.className="binary-slide positioned-slide";pageHost.append(sheet);
+    const loading=el("p","正在读取 PowerPoint 文件…");pageHost.prepend(loading);prev.disabled=next.disabled=true;
+    (async()=>{
+      const viewer=await openDeck(file.content,sheet);
+      if(disposed){viewer.destroy();return;}
+      deckViewer=viewer;total=viewer.slideCount;loading.remove();
+      const deck=slides(file.content),notes=el("details");notes.className="slide-notes";pageHost.append(notes);
+      let revision=0;
+      pager(async()=>{
+        const token=++revision;
+        await viewer.renderSlide(number-1);
+        if(disposed || token!==revision)return;
+        const entries=deck[number-1]?.notes||[];notes.hidden=!entries.length;notes.open=false;
+        notes.replaceChildren(el("summary","讲者备注"),el("p",entries.join("\n")));
+      });
+    })().catch(()=>{if(!disposed){loading.textContent="PowerPoint 预览加载失败，可重新打开或下载查看。";}});
+  }else if(file.format==="pptx"){
     const deck=slides(file.content);total=deck.length;
     pager(()=>{
       const page=deck[number-1];if(!page)return;
@@ -161,5 +180,5 @@ export function officeView(view,file) {
     nav.hidden=true; const article=el("article");article.className="preview-document";
     article.append(...blocks(file.content).map(displayBlock));pageHost.replaceChildren(article);
   }
-  return ()=>{disposed=true;observer?.disconnect();job?.cancel();task?.destroy().catch(()=>{});};
+  return ()=>{disposed=true;deckViewer?.destroy();observer?.disconnect();job?.cancel();task?.destroy().catch(()=>{});};
 }

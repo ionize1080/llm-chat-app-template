@@ -87,7 +87,18 @@ async function terminate(env,id,generation){try{await (await env.RESEARCH.get(wo
 export async function controlJob(env,owner,id,action,expected){
   const db=env.DB,row=await getJob(db,owner,id);
   if(expected!==row.generation)return jobMessage(row);
-  if(action==="pause" && activeResearch(row.status)){
+  if(row.status==="awaiting_approval" && ["approve","finish","expire"].includes(action)){
+    const now=Date.now(),grant=action==="approve" && now<row.deadline;
+    if(action==="expire" && now<row.deadline)return jobMessage(row);
+    const progress=JSON.parse(row.progress),remaining=row.minutes*60000-row.spent;
+    if(grant)progress.allowance+=100;
+    progress.approvalOutcome=grant?"approved":now>=row.deadline?"expired":"declined";
+    progress.stage=grant?"research-review":"research-synthesis";
+    progress.detail=grant?"已批准下一批 100 项资料。":now>=row.deadline?"确认已超时，依据现有资料撰写结论。":"按你的选择，依据现有资料撰写结论。";
+    const r=await db.prepare("UPDATE research_jobs SET status='queued',progress=?,executor="+availableExecutor+",generation=generation+1,step_no=0,started=?,deadline=?,updated=max(updated+1,?),advancing=0,lease='',lease_until=0 WHERE id=? AND owner=? AND generation=? AND status='awaiting_approval'")
+      .bind(JSON.stringify(progress),now-75000,now,now+remaining,now,id,owner,expected).run();
+    if(r.meta.changes)await dispatchOrQueue(env,await getJob(db,owner,id));
+  }else if(action==="pause" && activeResearch(row.status)){
     const stopped=await stopJob(db,row,"paused");
     if(stopped.meta.changes && row.executor==="cloudflare")await terminate(env,id,row.generation);
   } else if(action==="resume" && resumableResearch(row.status)){
@@ -107,6 +118,8 @@ export async function maintainResearch(env){
   await db.prepare("DELETE FROM research_harness_nonces WHERE expires<?").bind(now).run();
   // A dead process can leave an in-flight step. Fence its generation before
   // replaying the last durable cursor on the alternate executor.
+  const waiting=await db.prepare("SELECT id,owner,generation FROM research_jobs WHERE status='awaiting_approval' AND deadline<=? ORDER BY deadline LIMIT 50").bind(now).all();
+  for(const row of waiting.results)await controlJob(env,row.owner,row.id,"expire",row.generation);
   const takeover=await db.prepare("UPDATE research_jobs SET executor='cloudflare',lease='',lease_until=0,advancing=0,status='queued',generation=generation+1,step_no=0,updated=max(updated+1,?) WHERE executor='oracle-status' AND status IN ('queued','running') AND deadline>? AND ((lease!='' AND lease_until<=?) OR (lease='' AND NOT EXISTS(SELECT 1 FROM research_harness WHERE name='oracle-status' AND seen>?))) RETURNING id,generation,executor").bind(now,now,now,now-75000).all();
   for(const row of takeover.results)await dispatchOrQueue(env,row);
   const expired=await db.prepare("SELECT id,generation,executor FROM research_jobs WHERE status IN ('queued','running') AND deadline<=? LIMIT 50").bind(now).all();

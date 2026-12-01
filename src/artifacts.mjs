@@ -1,17 +1,10 @@
 import { visualFile } from "./file-format.mjs";
-import { presentation, documentFile } from "./office.mjs";
+import { documentFile } from "./office.mjs";
 import { workbook } from "./workbook.mjs";
 import { officeView } from "./office-view.mjs";
 import { pdfFile, forgetPdf } from "./pdf-output.mjs";
-let loading;
-export function office() {
-  if (!loading) loading=new Promise((resolve,reject)=>{
-    const script=document.createElement("script"); script.src="/office/pptxgen.bundle.js";
-    script.onload=resolve; script.onerror=()=>{ loading=null;script.remove();reject(new Error("文件组件加载失败，请重试。")); };
-    document.head.append(script);
-  });
-  return loading;
-}
+import {office,pptxFile} from "./pptx-file.mjs";
+export {office};
 const el=(tag,text)=>{const n=document.createElement(tag);if (text!==undefined) n.textContent=text;return n;};
 function button(label,action) { const b=el("button",label); b.type="button"; b.onclick=action; return b; }
 export async function download(file,notify) {
@@ -22,7 +15,7 @@ export async function download(file,notify) {
     else if(file.format === "xlsx") { await office(); blob=await workbook(file.content,window.JSZip); }
     else if(file.format === "pdf") blob=await pdfFile(file.content);
     else if(file.format === "docx") blob=await documentFile(file.content);
-    else { await office(); blob=await presentation(file.content,window.PptxGenJS); }
+    else blob=await pptxFile(file.content);
     const url=URL.createObjectURL(blob),a=el("a");a.href=url;a.download=file.filename?.split("/").at(-1) || (file.title.replace(/[<>:"/\\|?*\x00-\x1f]/g,"_").slice(0,85)||"VEAIX")+"."+file.format;
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
   } catch(e) { notify(e.message || "文件生成失败，请重试。"); }
@@ -44,7 +37,7 @@ export function artifactCard(file,notify,open) {
         if(value===file.format)continue;const option=el("option",label);option.value=value;select.append(option);
       }
       select.onchange=()=>{const format=select.value;select.value="";if(format)download({...file,format,filename:""},notify);};
-      card.append(select);
+      const wrap=el("span");wrap.className="select-wrap export-wrap";wrap.append(select);card.append(wrap);
     }
   }
   return card;
@@ -60,8 +53,48 @@ export function createCanvas(notify) {
   const expand = panel.querySelector(".canvas-expand");
   let active = null, latest, painted, timer, handshakeTimer, pendingFrame, stopOffice;
   let mode = "preview", interacted = false, openedAutomatically=false;
+  const splitter=panel.querySelector(".canvas-resizer"),desktop=matchMedia("(min-width:980px)");
+  let preferredWidth=0,drag;
+  try{preferredWidth=Number(localStorage.getItem("veaix-canvas-width"))||0;}catch{}
+  function sizeCanvas(desired=preferredWidth){
+    if(!desktop.matches || panel.hidden || panel.classList.contains("expanded"))return;
+    const min=350,sidebar=document.querySelector("#sidebar").getBoundingClientRect().width;
+    const max=Math.max(min,Math.min(1200,document.documentElement.clientWidth-sidebar-370));
+    const width=Math.round(Math.max(min,Math.min(max,desired||Math.min(850,innerWidth*.38))));
+    panel.style.setProperty("--canvas-width",width+"px");
+    splitter.setAttribute("aria-valuemin",String(min));splitter.setAttribute("aria-valuemax",String(max));
+    splitter.setAttribute("aria-valuenow",String(width));splitter.setAttribute("aria-valuetext",width+" 像素");
+    return width;
+  }
+  function rememberWidth(width){
+    preferredWidth=width;
+    try{if(width)localStorage.setItem("veaix-canvas-width",String(width));else localStorage.removeItem("veaix-canvas-width");}catch{}
+  }
+  function finishDrag(commit){
+    if(!drag)return;
+    const {id}=drag;drag=null;
+    document.body.classList.remove("resizing-canvas");
+    if(splitter.hasPointerCapture(id))splitter.releasePointerCapture(id);
+    if(commit)rememberWidth(Number(splitter.getAttribute("aria-valuenow")));else sizeCanvas();
+  }
+  splitter.onpointerdown=e=>{
+    if(e.button!==0 || !desktop.matches || drag)return;
+    drag={id:e.pointerId,x:e.clientX,width:panel.getBoundingClientRect().width};
+    splitter.focus({preventScroll:true});splitter.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing-canvas");e.preventDefault();
+  };
+  splitter.onpointermove=e=>{if(drag?.id===e.pointerId)sizeCanvas(drag.width+drag.x-e.clientX);};
+  splitter.onpointerup=e=>{if(drag?.id===e.pointerId)finishDrag(true);};
+  splitter.onpointercancel=splitter.onlostpointercapture=()=>finishDrag(false);
+  splitter.ondblclick=()=>{rememberWidth(0);sizeCanvas();};
+  splitter.onkeydown=e=>{
+    const width=Number(splitter.getAttribute("aria-valuenow")),step=e.shiftKey?64:16;
+    const next={ArrowLeft:width+step,ArrowRight:width-step,Home:350,End:Number(splitter.getAttribute("aria-valuemax"))}[e.key];
+    if(next!==undefined){e.preventDefault();rememberWidth(sizeCanvas(next));}
+  };
+  window.addEventListener("resize",()=>{if(!desktop.matches)finishDrag(false);sizeCanvas();});
   function enlarge(value) {
-    panel.classList.toggle("expanded",value);
+    finishDrag(false);panel.classList.toggle("expanded",value);sizeCanvas();
     expand.setAttribute("aria-pressed",String(value));
     expand.title = value ? "还原画布" : "放大画布"; expand.setAttribute("aria-label",expand.title);
   }
@@ -141,7 +174,7 @@ export function createCanvas(notify) {
       clearTimeout(timer); timer = null; painted = null; mode = "preview"; view.replaceChildren(); view.scrollTop = 0;
     }
     latest = file; active = key;
-    panel.hidden = false; document.body.classList.add("canvas-open");
+    panel.hidden = false; document.body.classList.add("canvas-open");sizeCanvas();
     title.textContent = file.title;
     state.textContent = file.draft ? (file.stopped ? "未完成" : "正在生成…") : (file.format === "answer" ? "代码" : file.format.toUpperCase());
     save.hidden = file.format === "answer"; save.disabled = !!file.draft;

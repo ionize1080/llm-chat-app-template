@@ -3,6 +3,23 @@ import {icon} from "./icons.mjs";
 
 const pending=new WeakMap();
 const make=(tag,cls)=>{const n=document.createElement(tag);if(cls)n.className=cls;return n;};
+// Layered defaults give unstyled controls a coherent appearance while letting
+// each authored simulation define its own composition, colours and typography.
+const visualDefaults=`<style>@layer veaix-controls{
+  :root{color-scheme:light dark;--visual-paper:#fffdf9;--visual-ink:#30332f;--visual-rule:#d7d7cc;--visual-accent:#a95037}
+  @media(prefers-color-scheme:dark){:root{--visual-paper:#262723;--visual-ink:#f0eee6;--visual-rule:#55574d;--visual-accent:#efab85}}
+  body{margin:0;padding:clamp(12px,3vw,24px);color:var(--visual-ink);background:var(--visual-paper);font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+  :where(button,select,input,output){font:inherit;color:inherit;accent-color:var(--visual-accent)}
+  :where(button,select){min-height:34px;border:1px solid var(--visual-rule);border-radius:7px;background:var(--visual-paper);padding:4px 10px}
+  :where(button,select,summary,input):focus-visible{outline:2px solid var(--visual-accent);outline-offset:2px}
+  :where(button[aria-pressed=true]){border-color:var(--visual-accent)}
+  :where(output){font-variant-numeric:tabular-nums}
+  :where(canvas,svg,img){max-width:100%}
+}</style>`;
+function styleVisual(source){
+  const head=source.indexOf("</head>");
+  return head>=0?source.slice(0,head)+visualDefaults+source.slice(head):source.replace(/^(?:<!doctype[^>]*>)?/i,match=>match+visualDefaults);
+}
 function materialize(spec){
   if(spec.kind==="veaix-chart"){
     let data;try{data=chartSpec(JSON.parse(spec.text));}catch{}
@@ -11,7 +28,7 @@ function materialize(spec){
   const content=spec.text.trim(),svg=/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(content)&&/<\/svg>\s*$/i.test(content);
   if(!svg && !/^(?:<!doctype\s+html[\s>]|<(?:html|head|body|main|section|div)[\s>])/i.test(content))return null;
   const name=content.match(/<title\b[^>]*>([^<]{1,140})<\/title>/i)?.[1] || content.match(/<svg\b[^>]*\baria-label=["']([^"']{1,120})["']/i)?.[1];
-  return {format:svg?"svg":"html",title:name || "交互图形",content};
+  return {format:svg?"svg":"html",title:name || "交互图形",content:svg?content:styleVisual(content)};
 }
 window.addEventListener("message",event=>{
   if(event.origin!=="null")return;

@@ -91,3 +91,46 @@ test("search-only coverage stays inside each downloadable file, including a work
   assert.equal(files[0].filename,"Study.docx");assert(files[0].content.startsWith("# Study\n"));
   for(const file of files)assert.match(file.content,/source pages could not be read directly/);
 });
+
+async function atBoundary(f,allowance=100){
+  await f.create();
+  const c=newInvestigation();
+  c.phase="act";c.action={action:"search",query:"Unresolved primary source",reason:"核实官方记录"};c.allowance=allowance;c.items=allowance;
+  c.evidence=[{title:"Existing source",url:"https://reports.example.org/one",description:"Existing evidence",read:true}];c.pages=1;
+  f.db.prepare("INSERT INTO research_job_data VALUES(?,'cursor',?)").run(f.id,new Uint8Array(await pack(c)));
+  let lookups=0;
+  const more=await researchUnit(f.env,f.id,1,0,{lookup:async()=>{lookups++;return {sources:[]};}});
+  assert.equal(more,false);assert.equal(lookups,0);
+  const row=await f.row();assert.equal(row.status,"awaiting_approval");assert.equal(JSON.parse(row.progress).allowance,allowance);
+  assert(row.deadline-Date.now()<=600000 && row.deadline-Date.now()>590000);assert.equal(row.started,0);
+}
+test("each approval is fenced, costs exactly one batch and permits another request after 200",async t=>{
+  const f=await fixture(t);await atBoundary(f);
+  await assert.rejects(controlJob(f.env,"other",f.id,"approve",1),{status:404});
+  await Promise.all([controlJob(f.env,owner,f.id,"approve",1),controlJob(f.env,owner,f.id,"approve",1)]);
+  const approved=await f.row();assert.equal(approved.generation,2);assert.equal(JSON.parse(approved.progress).allowance,200);
+  let limit=0;
+  await researchUnit(f.env,f.id,2,0,{lookup:async(_e,_q,_c,_m,_eng,o)=>{limit=o.limit;return {sources:[{url:"https://reports.example.org/two",title:"two"}]};}});
+  assert.equal(limit,5);const cursor=await jobInput(f.DB,f.id,"cursor");assert.equal(cursor.items,101);assert.equal(cursor.allowance,200);
+  cursor.items=200;cursor.phase="act";cursor.action={action:"search",query:"more records"};
+  f.db.prepare("UPDATE research_job_data SET value=? WHERE job_id=? AND name='cursor'").run(new Uint8Array(await pack(cursor)),f.id);
+  assert.equal(await researchUnit(f.env,f.id,2,1,{}),false);
+  assert.equal((await controlJob(f.env,owner,f.id,"approve",1)).researchJob.status,"awaiting_approval");
+  const next=await controlJob(f.env,owner,f.id,"approve",2);assert.equal(next.researchState.allowance,300);assert.equal(next.researchJob.generation,3);
+});
+for(const decision of ["finish","late-approve","cron"]){
+  test(decision+" concludes from existing evidence without another search, excluding confirmation wait from active time",async t=>{
+    const f=await fixture(t);await atBoundary(f);const before=await f.row();
+    if(decision!=="finish")f.db.prepare("UPDATE research_jobs SET deadline=? WHERE id=?").run(Date.now()-1,f.id);
+    if(decision==="cron")await maintainResearch(f.env);
+    else await controlJob(f.env,owner,f.id,decision==="finish"?"finish":"approve",1);
+    const after=await f.row();assert.equal(after.status,"queued");assert.equal(after.generation,2);assert.equal(after.spent,before.spent);assert.equal(JSON.parse(after.progress).allowance,100);
+    let queried=0;
+    const services={failure:e=>({message:e.message}),lookup:async()=>{queried++;},answer:async(_e,_i,sources,guide)=>{
+      assert.equal(sources[0].title,"Existing source");assert.match(guide,/现有资料/);
+      return new Response("data: "+JSON.stringify({response:"~~~veaix-md\n# Conclusion\nThe existing source is sufficient.\n~~~"})+"\n\ndata: [DONE]\n\n");
+    }};
+    await researchUnit(f.env,f.id,2,0,services);
+    assert.equal(queried,0);assert.equal((await f.row()).status,"completed");
+  });
+}

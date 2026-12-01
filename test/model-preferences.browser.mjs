@@ -42,7 +42,7 @@ async function localUpstream(request) {
 }
 before(async () => {
   const {config} = ts.parseConfigFileTextToJson("wrangler.jsonc", await readFile(new URL("../wrangler.jsonc",import.meta.url),"utf8"));
-  const bundle = await build({absWorkingDir:root, entryPoints:["test/research-runtime.mjs"],external:["cloudflare:workers"],bundle:true,keepNames:true,format:"esm",write:false});
+  const bundle = await build({absWorkingDir:root, entryPoints:["test/research-runtime.mjs"],external:["cloudflare:workers","node:*"],bundle:true,keepNames:true,format:"esm",write:false});
   runtime = new Miniflare(convertV4MiniflareOptions({
     host:"127.0.0.1", port:0, modules:true, script:bundle.outputFiles[0].text, cf:{country:"SG"},
     compatibilityDate:config.compatibility_date, compatibilityFlags:config.compatibility_flags,
@@ -473,6 +473,9 @@ test("Oracle research survives switching, all tabs closing, pause and resume, an
   const stored=await db.prepare("SELECT status,step_no FROM research_jobs WHERE id=?").bind(first.id).first();
   assert.equal(stored.status,"completed");assert(stored.step_no>0);
   page=await context.newPage();await visit(page,chat);await page.getByText("报告已完成",{exact:true}).waitFor();
+  const fileCard=page.locator(".artifact-card").first();await fileCard.locator(".report-export").waitFor();
+  const typeSizes=await fileCard.locator("button,select").evaluateAll(nodes=>nodes.map(x=>[getComputedStyle(x).fontSize,x.getBoundingClientRect().height]));
+  assert(typeSizes.every(([size,height])=>size==="13px" && height===36),JSON.stringify(typeSizes));
   const progress=page.locator(".research-progress");await progress.locator("summary").click();assert.match(await progress.innerText(),/1 次检索 · 2 页已读/);
   await page.locator(".sources summary").click();assert.equal(await page.locator(".source-parent").getAttribute("href"),"https://publisher.example.org/overview");
   const card=page.locator(".artifact-card");assert.deepEqual(await card.locator("select option").evaluateAll(xs=>xs.map(x=>x.value)),["","docx","pdf","pptx","xlsx"]);
@@ -535,7 +538,11 @@ test("inline chart preserves interaction across stream chunks, expands, replays 
   const fig=page.locator("figure.inline-visual"),chart=fig.frameLocator("iframe").frameLocator("iframe");
   await page.waitForFunction(()=>parseInt(document.querySelector("iframe.inline-frame")?.style.height)>150);
   await chart.getByRole("button",{name:"甲"}).click();await chart.locator("#plot").focus();await page.keyboard.press("End");
-  assert.match(await chart.locator("#value").innerText(),/四.*乙 4/);
+  assert.match((await chart.locator("#value").innerText()).replace(/\s+/g," "),/四.*乙 4/);
+  const disclosure=chart.getByText("查看数据",{exact:true});
+  assert.equal(await disclosure.evaluate(n=>getComputedStyle(n).listStyleType),"none");
+  await disclosure.focus();await page.keyboard.press("Enter");assert(await chart.locator("table").isVisible());
+  await page.keyboard.press("Enter");assert(!await chart.locator("table").isVisible());
   await page.evaluate(()=>window.chunk({response:"数据之后的说明。"}));await page.getByText("数据之后的说明。").waitFor();
   assert.equal(await chart.getByRole("button",{name:"甲"}).getAttribute("aria-pressed"),"false");
   const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/"));
@@ -609,4 +616,79 @@ test("the PowerPoint preview table measures the same size as the real PPTX drawi
   },bytes);
   assert(Math.abs(grid.width/bounds.width*13.33333-cx)<.06,JSON.stringify({grid,bounds,cx,cy}));
   assert(Math.abs(grid.height/bounds.height*7.5-cy)<.08,JSON.stringify({grid,bounds,cx,cy}));
+});
+
+test("settings select uses the themed picker, supports the keyboard, and saves its choice",async()=>{
+  await visit(page);await account(page);const font=page.locator("#reading-font");
+  const appearance=await font.evaluate(n=>({supported:CSS.supports("appearance","base-select"),actual:getComputedStyle(n).appearance}));
+  if(appearance.supported)assert.equal(appearance.actual,"base-select");
+  await font.focus();await page.keyboard.press("Space");await page.keyboard.press("End");await page.keyboard.press("Enter");
+  assert.equal(await font.inputValue(),"system");
+  await page.reload();await account(page);assert.equal(await font.inputValue(),"system");
+});
+test("canvas splitter supports drag, keyboard, bounds, saved width and the mobile overlay",async()=>{
+  await visit(page);await login(page);
+  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-md\n# 尺寸实验\n测试内容\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await page.locator("#input").fill("生成 Markdown 文件");await page.locator("#input").press("Enter");
+  const panel=page.locator("#canvas-panel"),separator=panel.getByRole("separator");
+  const open=async()=>{if(!await panel.isVisible())await page.locator(".artifact-card").first().getByRole("button",{name:"预览"}).click();await separator.waitFor();};
+  await page.locator(".artifact-card").waitFor();await open();
+  const start=await panel.boundingBox(),bar=await separator.boundingBox(),y=bar.y+80;
+  await page.mouse.move(bar.x+bar.width/2,y);await page.mouse.down();await page.mouse.move(bar.x+bar.width/2-85,y,{steps:7});await page.mouse.up();
+  assert(Math.abs((await panel.boundingBox()).width-start.width-85)<2);
+  await separator.focus();await page.keyboard.press("End");assert.equal(Number(await separator.getAttribute("aria-valuenow")),Number(await separator.getAttribute("aria-valuemax")));
+  await page.keyboard.press("Home");await page.keyboard.press("Shift+ArrowLeft");assert.equal((await panel.boundingBox()).width,414);
+  await page.locator(".canvas-close").click();await page.reload();await open();assert.equal((await panel.boundingBox()).width,414);
+  await page.locator(".canvas-expand").click();assert(!await separator.isVisible());await page.locator(".canvas-expand").click();
+  await page.setViewportSize({width:390,height:780});assert(!await separator.isVisible());assert((await panel.boundingBox()).width<=390);
+  await page.setViewportSize({width:1280,height:850});await separator.dblclick();assert(Math.abs((await panel.boundingBox()).width-start.width)<2);
+});
+test("the next 100 source approval is actionable after reopening a research conversation",async()=>{
+  await harness("claim");await visit(page);await login(page);
+  await page.locator("#upload").click();await page.locator("#research-shortcut").click();
+  const submitted=responseFor(page,"/api/research");await page.locator("#input").fill("给出研究报告（PPT）");
+  await page.locator("#input").press("Enter");const {job,conversationId}=await (await submitted).json();
+  const input=await db.prepare("SELECT data FROM conversations WHERE id=?").bind(conversationId).first();
+  assert.equal(JSON.parse(input.data).messages.at(-1).format,"pptx");
+  const progress={...job.researchState,stage:"research-approval",items:100,count:100,allowance:100,detail:"需要核对原始观测。"};
+  await db.prepare("UPDATE research_jobs SET status='awaiting_approval',started=0,deadline=?,progress=?,updated=updated+1 WHERE id=?")
+    .bind(Date.now()+600000,JSON.stringify(progress),job.researchJobId).run();
+  await visit(page,"/?chat="+conversationId);
+  const approve=page.getByRole("button",{name:"批准下一批 100 项"});await approve.waitFor();
+  assert(await page.getByRole("button",{name:"用现有资料完成"}).isVisible());await approve.click();
+  await page.getByRole("button",{name:"暂停研究"}).waitFor();
+  const stored=await db.prepare("SELECT progress,generation FROM research_jobs WHERE id=?").bind(job.researchJobId).first();
+  assert.equal(JSON.parse(stored.progress).allowance,200);assert.equal(stored.generation,2);
+});
+
+test("clicking a sidebar conversation lands on its first message after switching from a long scrolled chat",async()=>{
+  for(const name of ["长对话甲","长对话乙"]){
+    const messages=Array.from({length:24},(_,i)=>({role:i%2?"assistant":"user",content:i?("段落 "+i+"。").repeat(45):name+"第一条"}));
+    await db.prepare("INSERT INTO conversations VALUES(?,?,?,?)").bind(randomUUID(),name,JSON.stringify({title:name,model:base.id,mode:"chat",messages}),Date.now()).run();
+  }
+  await visit(page);await login(page);
+  await page.getByRole("button",{name:"长对话甲",exact:true}).click();
+  await page.getByText("长对话甲第一条",{exact:true}).waitFor();
+  const area=page.locator("#scroll-area");
+  await area.evaluate(n=>n.scrollTo({top:n.scrollHeight,behavior:"instant"}));
+  assert(await area.evaluate(n=>n.scrollTop>500));
+  await page.getByRole("button",{name:"长对话乙",exact:true}).click();
+  const first=page.getByText("长对话乙第一条",{exact:true});await first.waitFor();
+  await page.evaluate(()=>document.fonts.ready);assert.equal(await area.evaluate(n=>n.scrollTop),0);
+  const box=await area.boundingBox(),row=await first.boundingBox();assert(row.y>=box.y && row.y<box.y+160);
+  await page.locator("#scroll-bottom").click();await page.waitForFunction(()=>document.querySelector("#scroll-area").scrollTop>200);
+});
+
+test("reading layout reserves a compact header and composer and grows only up to the viewport cap",async()=>{
+  await visit(page);const input=page.locator("#input"),area=page.locator("#scroll-area");
+  for(const size of [{width:1440,height:850},{width:390,height:680}]){
+    await page.setViewportSize(size);await input.fill("");
+    assert.equal(await page.getByText("给每个想法，多一点可能").count(),0);
+    const empty=await input.boundingBox(),room=await area.boundingBox(),head=await page.locator("main>header").boundingBox();
+    assert(head.height<=48 && empty.height<=37 && room.height>size.height*.69,JSON.stringify({empty,room,head}));
+    await input.fill("第一行\n第二行\n第三行");const three=await input.boundingBox();assert(three.height>empty.height+25);
+    await input.fill(Array(45).fill("多行内容").join("\n"));const full=await input.boundingBox();
+    assert(full.height<=Math.min(168,size.height*.26)+1);assert(await input.evaluate(n=>n.scrollHeight>n.clientHeight));
+    await input.fill("短句");assert.equal((await input.boundingBox()).height,empty.height);
+  }
 });

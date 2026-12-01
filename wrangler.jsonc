@@ -12,6 +12,7 @@
     "run_worker_first": ["/api/*"],
   },
   "ai": { "binding": "AI" },
+  "browser": { "binding":"SLIDES_BROWSER" },
   "workflows": [{"name":"veaix-deep-research","binding":"RESEARCH","class_name":"DeepResearchWorkflow"}],
   "triggers": {"crons":["* * * * *"]},
   "vars": { "RESEARCH_STATUS_PUBLIC_KEY": "AAKNFiP0U2FZhJmE8YwYDGYCUDzbeQoJA3JSsjIUDo8=", "AI_GATEWAY_ID": "veaix-chat", "TURNSTILE_SITEKEY": "0x4AAAAAAGZkqtH_nRuRMUIf" },

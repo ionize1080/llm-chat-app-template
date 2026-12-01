@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {reviewDeckBatch} from "../src/deck-review.mjs";
+import {filesIn} from "../src/file-format.mjs";
+import {slides} from "../src/office.mjs";
+
+const source="# Compare\n\n## Compare\n\nA brief.\n\n## Findings\n\nThe estimate is preliminary.\n\n> Notes: [1](https://source.example.org/data)";
+const file=s=>"~~~~veaix-pptx filename=\"Findings.pptx\"\n"+s+"\n~~~~";
+const input={format:"pptx",vision:true,messages:[{role:"user",content:"恰好两页。"}]};
+const signal=new AbortController().signal;
+test("only the selected reviewer's affected slide is replaced, then rendered and verified again",async()=>{
+  const renders=[],cursor={evidence:[]};
+  const calls=[],services={renderSlides:async(_e,versions,ids)=>{renders.push(ids);return [versions].flat().flatMap(v=>ids.map(i=>v.includes("has uncertainty")?"revised-"+i:"original-"+i));},decide:async(_e,_p,raw,_n,_sources,images)=>{
+    const r=JSON.parse(raw);if(r.A){const revised=r.A[0].includes("has uncertainty");assert.deepEqual(images,revised?["revised-1","original-1"]:["original-1","revised-1"]);return {winner:revised?"A":"B"};}calls.push(r.pageNumbers);assert.equal(images.length,r.pageNumbers.length);
+    return {repairs:r.verification?[]:[{section:1,markdown:"## Findings\n\nThe estimate has uncertainty.\n\n> Notes: [1](https://source.example.org/data)"}]};
+  }};
+  const original=file(source)+"\n\n~~~~veaix-md\n# Companion\nText\n~~~~";
+  const first=await reviewDeckBatch({},input,cursor,original,services,signal);
+  assert.equal(first.done,false);assert(first.answer.includes("Companion"));assert(first.answer.includes("Findings.pptx"));
+  const second=await reviewDeckBatch({},input,cursor,first.answer,services,signal);assert(!second.done);
+  const third=await reviewDeckBatch({},input,cursor,second.answer,services,signal);assert(third.done);assert.equal(cursor.qa.accepted,1);
+  assert.deepEqual(renders,[[0,1],[1],[1]]);assert.deepEqual(calls,[[1,2],[2]]);assert.equal(cursor.qa.repaired,1);
+});
+for(const [name,draft] of [["missing file","~~~~veaix-md\n# Report\nNotes\n~~~~"],["invalid chart",file("# Broken\n## Broken\n```veaix-chart\n{}\n```")],["wrong slide count",file("# One\n## One\nOnly one page.")]]){
+  test(name+" is repaired on the same route before visual QA",async()=>{
+    const cursor={evidence:[]},calls=[];
+    const result=await reviewDeckBatch({},input,cursor,draft,{renderSlides:assert.fail,decide:async(...args)=>{calls.push(args);return {markdown:source};}},signal);
+    assert(!result.done);assert.equal(calls.length,1);assert.equal(slides(filesIn(result.answer,false,"pptx").find(f=>f.format==="pptx").content).length,2);
+  });
+}
+
+test("disagreement or ties in swapped-order comparisons retain the user's original wording",async()=>{
+  for(const votes of [["B","B"],["tie","A"],["A","B"]]){
+    const cursor={evidence:[],qaOriginal:source,qa:{file:0,next:2,compare:0,repaired:1,reviewed:3,visual:0}};
+    const candidate=source.replace("The estimate is preliminary.","A rewritten conclusion.");
+    const response=await reviewDeckBatch({},{...input,vision:false},cursor,file(candidate),{decide:async()=>({winner:votes.shift()})},signal);
+    assert(response.done);assert(response.answer.includes("The estimate is preliminary."));assert(!response.answer.includes("rewritten conclusion"));assert.equal(cursor.qa.retained,1);
+  }
+});

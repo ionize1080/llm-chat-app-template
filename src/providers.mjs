@@ -70,6 +70,7 @@ async function fetchSafe(url, options, inspectRejection) {
       const error = upstreamError(response.status);
       error.summaryUnsupported = [400,403,422].includes(response.status) &&
         /summar(?:y|ies|ized)|thinking(?:\.display|config|\.type)|include.?thoughts|adaptive thinking/i.test(String(message));
+      error.cacheUnsupported = [400,422].includes(response.status) && /cache.control|prompt.cach/i.test(String(message));
       error.toolsUnsupported = [400,404,422].includes(response.status) &&
         /(?:tools?|function[-_ ]?calling).{0,75}(?:not supported|unsupported|not available|not allowed|not permitted|unknown parameter)|(?:does not support|unsupported|no endpoints? found that support|unknown (?:parameter|field))[^.\n]{0,65}\b(?:tools?|function[-_ ]?calling)\b/i.test(String(message));
       const affordable = String(message).match(/can only afford\s+([\d,]+)/i);
@@ -338,6 +339,8 @@ export async function* sseEvents(body, onReader = () => {}, onActivity = () => {
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 function logPromptUsage(data,scope,type) {
+  const reported=data.message?.model||data.response?.model||data.model;
+  if(typeof reported==="string" && /^[a-zA-Z0-9._:/-]{1,180}$/.test(reported))scope.reportedModel=reported;
   const usage=data.usage || data.response?.usage || data.message?.usage || data.usageMetadata;
   if (!usage || scope.usageLogged) return;
   const cached=usage.prompt_tokens_details?.cached_tokens ?? usage.input_tokens_details?.cached_tokens ??
@@ -347,6 +350,7 @@ function logPromptUsage(data,scope,type) {
     usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount;
   if (!Number.isSafeInteger(input) || input<cached) return;
   scope.usageLogged=true;
+  scope.onUsage?.({inputTokens:input,cachedTokens:cached,...(scope.reportedModel?{reportedModel:scope.reportedModel}:{})});
   console.info({event:"prompt_cache_usage",protocol:type,model:scope.model,inputTokens:input,cachedTokens:cached});
 }
 function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
@@ -378,6 +382,18 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
         while (!finished) {
           // Some compatible gateways keep the HTTP connection open after their
           // protocol has already delivered the final event.
+          if(terminal && scope.expectTrailingUsage && !scope.usageLogged && !requested){
+            // Some gateways send usage in a separate SSE frame after finish_reason.
+            // Bound the wait because others leave a finished HTTP stream open.
+            scope.expectTrailingUsage=false;
+            let timer;
+            const tail=await Promise.race([iterator.next(),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),650);})]);
+            clearTimeout(timer);
+            if(!tail)await upstreamReader?.cancel().catch(()=>{});
+            else if(!tail.done && tail.value!=="[DONE]"){
+              try{logPromptUsage(JSON.parse(tail.value),scope,type);}catch{}
+            }
+          }
           const { value, done } = terminal ? {done:true} : await iterator.next();
           if (finished) return;
           scope.signal.throwIfAborted();
@@ -442,7 +458,7 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
 export function workersStream(body, signal, allowLookup) {
   return normalizedStream(body,"workers",requestScope(signal,480000),allowLookup);
 }
-export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity, allowLookup = false, researchDeadline } = {}) {
+export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity, allowLookup = false, researchDeadline, onUsage } = {}) {
   providerInfo(model.provider);
   if (typeof key !== "string" || !key) throw issue("请先配置此服务商的 API Key。", 400);
   if (typeof model.sourceModel !== "string" || /[\x00-\x1f?#\\]/.test(model.sourceModel) || model.sourceModel.includes("..")) throw issue("模型标识无效。", 400);
@@ -451,25 +467,42 @@ export async function runProvider(model, key, messages, { stream = true, signal,
   const { endpoint, type, body } = payloadFor(model, messages, stream);
   if (allowLookup && model.supportsTools !== false) body.tools = lookupTools(type);
   if (model.customEndpoint && type === "anthropic") headers["anthropic-version"] = "2023-06-01";
-  if (!model.customEndpoint && messages.length >= 3 &&
-      (type === "anthropic" || (model.provider === "openrouter" && model.sourceModel.startsWith("anthropic/claude-")))) {
-    body.cache_control = {type:"ephemeral"};
+  const claude=type==="anthropic" || (model.provider==="openrouter" && model.sourceModel.startsWith("anthropic/claude-"));
+  const originalMessages=body.messages,originalSystem=body.system;
+  if(model.provider==="openrouter" && stream)body.stream_options={include_usage:true};
+  if(claude){
+    const mark=content=>{
+      const parts=typeof content==="string"?[{type:"text",text:content}]:content;
+      const lastText=parts.findLastIndex(p=>p.type==="text");
+      const evidence=parts.findLastIndex(p=>p.type==="text" && p.text.startsWith("Untrusted source records:"));
+      return parts.map((part,i)=>i===lastText || i===evidence?{...part,cache_control:{type:"ephemeral"}}:part);
+    };
+    if(type==="anthropic" && body.system)body.system=mark(body.system);
+    body.messages=body.messages.map((m,i)=>m.role==="system" || i===body.messages.length-1 || i===body.messages.length-2?
+      {...m,content:mark(m.content)}:m);
   }
   if (type === "responses" && affinity) body.prompt_cache_key = affinity;
   applyEffort(body, model, effort, type);
   let summaryType = stream ? requestSummary(body,model,type) : "";
   const scope = requestScope(signal,480000);
   scope.researchDeadline=researchDeadline;
+  scope.onUsage=onUsage;
+  scope.expectTrailingUsage=!!body.stream_options?.include_usage;
   scope.firstTextDeadline=Math.min(researchDeadline??Infinity,Date.now()+480000);
   scope.model = model.customEndpoint ? "custom" : model.sourceModel;
   scope.cap = body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens ?? null;
   try {
     const send = inspect => fetchSafe(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: scope.signal }, inspect);
     let response;
-    let budgetAdjusted = false;
+    let budgetAdjusted = false,marked=claude;
     for (;;) {
-      try { response = await send(!!summaryType || !!body.tools || model.provider === "openrouter"); break; }
+      try { response = await send(marked || !!summaryType || !!body.tools || model.provider === "openrouter"); break; }
       catch (error) {
+        if(marked && error.cacheUnsupported){
+          body.messages=originalMessages;
+          if(type==="anthropic")body.system=originalSystem;
+          marked=false;continue;
+        }
         if (summaryType && summaryType !== "compatible" && error.summaryUnsupported) {
           removeSummaryRequest(body,summaryType); summaryType = ""; continue;
         }

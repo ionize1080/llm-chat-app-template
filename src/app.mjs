@@ -74,6 +74,7 @@ function editPrompt(index,body,actions) {
   buttons.append(cancel,submit);editor.append(field,note,buttons);
   body.hidden=actions.hidden=true;body.after(editor);editing={cancel:stop};field.focus();
 }
+let historyAtStart="";
 let authEpoch = 0, historyRequestEpoch = 0, historyListEpoch = 0;
 const input = $("#input"),
   send = $("#send"),
@@ -85,7 +86,7 @@ const researchClient=initResearchClient({api,context:()=>({user,id,messages,busy
     const focus=document.activeElement?.dataset.researchAction;
     render(false,completed);enable();
     if(focus)document.querySelector('[data-research-action="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true});
-    if(near)scrollEnd();else scroll.scrollTop=anchor;
+    if(near && historyAtStart!==id)scrollEnd();else scroll.scrollTo({top:anchor,behavior:"instant"});
   }});
 function chatURL(value){const url=new URL(location.href);if(value)url.searchParams.set("chat",value);else url.searchParams.delete("chat");window.history.replaceState(null,"",url);}
 const escape = (s) =>
@@ -141,6 +142,7 @@ function enable() {
     .forEach((e) => (e.disabled = busy));
 }
 function scrollEnd() {
+  historyAtStart="";
   scroll.scrollTop = scroll.scrollHeight;
 }
 function sidebar(open) {
@@ -379,6 +381,8 @@ function render(streaming = false, completed = null, visibleLength) {
       }
       inlineFigures(body,parsed.visuals,id+"/"+index+"/visual",{generating,expand:(key,file)=>canvas.show(key,file),download:file=>download(file,toast)});
       decorateCode(body,parsed.codeLabels,!(busy && index === messages.length-1) && !m.error && !m.truncated);
+      const preferredFormat=m.primaryFormat || (m.research && expected==="md" && prompt?.role==="user"?requestedFormat(promptText(prompt),"")||expected:expected);
+      files.sort((a,b)=>Number(b.format===preferredFormat)-Number(a.format===preferredFormat));
       for (const [number,file] of files.entries()) {
         const key = id + "/" + index + "/" + number;
         file.research = m.research;
@@ -490,7 +494,7 @@ function render(streaming = false, completed = null, visibleLength) {
     commitMessage(root,node,prior);
   }
 }
-async function openConversation(h) {
+async function openConversation(h,fromSidebar=false) {
       if (busy) return;
       const owner = user, auth = authEpoch, request = ++historyRequestEpoch;
       try {
@@ -514,7 +518,9 @@ async function openConversation(h) {
         render();
         paintHistory();
         sidebar(false);
-        researchClient.watch();scrollEnd();
+        researchClient.watch();
+        historyAtStart=fromSidebar?h.id:"";
+        if(fromSidebar)scroll.scrollTo({top:0,behavior:"instant"});else scrollEnd();
       } catch (e) {
         if (owner === user && auth === authEpoch && request === historyRequestEpoch) toast(e.message);
       }
@@ -546,8 +552,8 @@ function paintHistory() {
     const title=document.createElement("span");title.className="history-title";title.textContent=h.title;open.append(title);
     open.title = h.title;
     if (h.id===id) open.setAttribute("aria-current","true");
-    open.onclick = () => openConversation(h);
-    if(h.researchStatus){const tag=document.createElement("small");tag.className="history-research";tag.textContent=activeResearch(h.researchStatus)?"研究中":h.researchStatus==="completed"?"报告就绪":"可继续";open.setAttribute("aria-label",h.title);open.append(tag);}
+    open.onclick = () => openConversation(h,true);
+    if(h.researchStatus){const tag=document.createElement("small");tag.className="history-research";tag.textContent=activeResearch(h.researchStatus)?"研究中":h.researchStatus==="completed"?"报告就绪":h.researchStatus==="awaiting_approval"?"待确认":"可继续";open.setAttribute("aria-label",h.title);open.append(tag);}
     const del = document.createElement("button");
     del.className = "history-delete";
     del.innerHTML = icon("close");
@@ -688,7 +694,7 @@ async function generate(retry = false) {
   }
   editing?.cancel();
   const previousAnswer = retry && messages.at(-1)?.role === "assistant" ? messages.pop() : null;
-  const priorFormat=previousAnswer?.format || "";
+  const priorFormat=previousAnswer?.primaryFormat || (previousAnswer?.research && previousAnswer.format==="md"?requestedFormat(promptText(messages.at(-1))):"") || previousAnswer?.format || "";
   showNotice();
   if (!retry) {
     let content = text || "请总结这份文件的内容。";
@@ -723,6 +729,7 @@ async function generate(retry = false) {
     ...(search ? {searched:false} : {}),
     format: mode === "chat" ? requestedFormat(promptText(messages.at(-1)), $("#file-format").value || priorFormat, messages.at(-2)?.format) || (research?"md":"") : "",
   };
+  if(research)response.primaryFormat=response.format;
   messages.push(response);
   canvas.beginTurn(id + "/" + (messages.length-1) + "/");
   if(research){await launchResearch(response,selected,previousAnswer?.submission);return;}
@@ -966,9 +973,16 @@ $("#attach-file").onclick = () => {closeAdd();$("#file").click();};
 $("#research-shortcut").onclick=()=>{closeAdd();setResearch(!deepResearch);};
 $("#document-card").onclick = () => $("#file").click();
 $("#send").onclick = () => (busy ? controller?.abort() : generate());
+function fitInput(){
+  if(CSS.supports("field-sizing","content"))return;
+  input.style.height="auto";input.style.height=input.scrollHeight+"px";
+}
+if(!CSS.supports("field-sizing","content")){
+  let width=0;
+  new ResizeObserver(([entry])=>{if(entry.contentRect.width!==width){width=entry.contentRect.width;fitInput();}}).observe(input);
+}
 input.oninput = () => {
-  input.style.height = "auto";
-  input.style.height = Math.min(input.scrollHeight, 180) + "px";
+  fitInput();
   enable();
 };
 input.onkeydown = (e) => {
@@ -1194,6 +1208,6 @@ matchMedia("(max-width:760px)").addEventListener("change", () =>
 );
 $("#history-search").oninput = paintHistory;
 $("#scroll-bottom").onclick = scrollEnd;
-scroll.addEventListener("scroll", () => { $("#scroll-bottom").hidden = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 180 || !messages.length; }, {passive:true});
+scroll.addEventListener("scroll", () => { if(scroll.scrollTop>2)historyAtStart="";$("#scroll-bottom").hidden = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 180 || !messages.length; }, {passive:true});
 sidebar(false);
 init();

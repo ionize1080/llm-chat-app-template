@@ -43,4 +43,9 @@ await fs.cp("node_modules/katex/dist/fonts", "public/fonts", {
   recursive: true,
 });
 await fs.copyFile("node_modules/katex/dist/katex.min.css", "public/katex.css");
+await fs.copyFile("node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js","public/vendor/pptx-viewer.mjs");
+await fs.copyFile("node_modules/@aiden0z/pptx-renderer/LICENSE","public/vendor/LICENSE-pptx-viewer.txt");
+await fs.cp("node_modules/@aiden0z/pptx-renderer/licenses","public/vendor/pptx-licenses",{recursive:true});
+await fs.copyFile("node_modules/@aiden0z/pptx-renderer/THIRD_PARTY_NOTICES.md","public/vendor/NOTICE-pptx-viewer.md");
+await build({entryPoints:["src/pptx-file.mjs"],bundle:true,format:"esm",outfile:"public/vendor/deck-render.mjs",external:["/vendor/*","./word-export.mjs"],minify:true});
 console.log("Frontend built.");

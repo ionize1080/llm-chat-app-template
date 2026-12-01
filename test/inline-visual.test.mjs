@@ -13,6 +13,12 @@ test("charts retain negatives, zero and gaps while labels remain inert serialize
   for(const values of [[1,2],["5",0,1],[null,null,null],[1,Infinity,0],[NaN,2,3]])assert.equal(chartSpec({...spec,series:[{values}]}),null);
   assert.equal(chartSpec({...spec,labels:Array(161).fill("a")}),null);
 });
+test("Codekey grouped-bar spelling renders as a native multi-series chart",()=>{
+  const data={type:"grouped-bar",labels:["甲","乙","丙"],series:[{name:"上周",values:[-12,0,19]},{name:"本周",values:[8,-4,21]}]};
+  assert.equal(chartSpec(data).type,"bar");
+  assert.deepEqual(chartSpec(data).series,data.series);
+  assert.equal(chartSpec({...data,type:"stacked-bar"}),null);
+});
 test("only complete, marked interactive fences can run and explicit HTML remains a downloadable artifact",()=>{
   const partial="解释\n\n~~~veaix-visual\n<div>图形</div>\n";
   assert.equal(parseMathMarkdown(partial).visuals[0].complete,false);

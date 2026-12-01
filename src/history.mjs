@@ -20,6 +20,7 @@ export function historyRecord(body) {
     } else {
       if (m.model) message.model = short(m.model,256);
       if (formats.includes(m.format)) message.format = m.format;
+      if(m.research===true && formats.includes(m.primaryFormat))message.primaryFormat=m.primaryFormat;
       if (m.error) message.error = short(m.error,600);
       if (m.summary) message.summary = short(m.summary,12000);
       if (researchId(m.researchJobId)) message.researchJobId=m.researchJobId;
@@ -30,7 +31,7 @@ export function historyRecord(body) {
       }
       if (m.truncated === true) message.truncated=true;
       if (typeof m.picture === "string" && (generated.test(m.picture) || uploaded.test(m.picture))) message.picture = m.picture;
-      if (Array.isArray(m.sources)) message.sources = m.sources.slice(0,message.research?100:20).flatMap(s => {
+      if (Array.isArray(m.sources)) message.sources = m.sources.slice(0,message.research?Math.max(100,message.researchState?.allowance||100):20).flatMap(s => {
         const url = publicURL(s?.url);
         return url ? [{title:short(s.title,180),url,engine:short(s.engine,20),...(message.research && s.read===true?{read:true}:{}),...(message.research && s.unavailable===true?{unavailable:true}:{}),...(message.research && publicURL(s.via)?{via:s.via}:{})}] : [];
       });

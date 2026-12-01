@@ -1,9 +1,10 @@
 import {advanceResearch,newInvestigation,researchFindings,reportGuide,sourceCards} from "./research.mjs";
 import {researchState} from "./research-state.mjs";
-import {activeResearch} from "./research-config.mjs";
+import {activeResearch,approvalWaitMs} from "./research-config.mjs";
 import {jobInput,pack,stopJob} from "./research-jobs.mjs";
 import {cleanAnswer,extractText,REFUSAL} from "./shared.mjs";
 import {filesIn,visualFile} from "./file-format.mjs";
+import {reviewDeckBatch} from "./deck-review.mjs";
 import {sseEvents} from "./providers.mjs";
 
 const gate="id=? AND generation=? AND step_no=? AND status IN ('queued','running')";
@@ -30,14 +31,14 @@ function noteSearchExcerpts(answer,format,question,count){
 }
 async function writeReport(env,row,input,cursor,signal,services,writeDraft){
   const evidence=researchFindings(cursor);
-  if(!evidence.sources.length)throw Error("未取得可核实的来源，可以继续检索。");
-  const guide=reportGuide+"\nPlan: "+JSON.stringify(evidence.plan)+(evidence.limitReason?"\nCollection limitation: "+evidence.limitReason:"")+
+  if(!evidence.sources.length && !evidence.limitReason)throw Error("未取得可核实的来源，可以继续检索。");
+  const guide=reportGuide+"\nAs-of date: "+new Date().toISOString().slice(0,10)+"\nOutstanding evidence gaps: "+(evidence.gaps||"none reported")+"\nPlan: "+JSON.stringify(evidence.plan)+(evidence.limitReason?"\nCollection limitation: "+evidence.limitReason:"")+
     (row.answer?"\nContinue from the last character of the existing partial report, including inside an open file fence. Keep its original format.":"");
   let part="",summary=row.summary,ended=false,cut=false,lastWrite=0,changed=false;
   const draft=()=>mergeDraft(row.answer,part);
   const flush=async()=>{if(changed){await writeDraft(draft(),summary);lastWrite=Date.now();changed=false;}};
   try{
-    const response=await services.answer(env,input,evidence.sources,guide,row.answer,signal,row.deadline,row.owner);
+    const response=await services.answer(env,input,evidence.sources,guide,row.answer,signal,row.deadline,row.owner,services.onUsage);
     for await(const packet of sseEvents(response.body)){
       signal.throwIfAborted();
       if(packet==="[DONE]"){ended=true;break;}
@@ -80,10 +81,42 @@ export async function researchUnit(env,id,generation,index,services,executor="cl
     if(a.sources)sources=a.sources;
     if(["research-plan","research-search","research-read"].includes(a.stage))guard(await db.prepare("UPDATE research_jobs SET status='running',progress=?,updated=max(updated+1,?) WHERE "+gate).bind(JSON.stringify(progress),now(),...args).run());
   };
+  let collectionTimer;
   try{
+    const stats=cursor.cache??={searchHits:0,searchRequests:0,pageHits:0,pageRequests:0};
+    const onUsage=({inputTokens,cachedTokens,reportedModel})=>{
+      if(reportedModel)stats.reportedModel=reportedModel;
+      stats.inputTokens=(stats.inputTokens||0)+inputTokens;stats.cachedTokens=(stats.cachedTokens||0)+cachedTokens;
+      stats.reportedCalls=(stats.reportedCalls||0)+1;
+    };
+    if(cursor.phase==="approval"){
+      cursor.allowance=progress.allowance;
+      cursor.phase=progress.approvalOutcome==="approved"?"act":"synthesis";
+      if(cursor.phase==="synthesis")cursor.limitReason=progress.detail;
+    }
+    const reserveTime=input.format==="pptx"?Math.min(900000,row.minutes*60000*.35):Math.min(300000,row.minutes*60000*.2);
+    const collecting=new AbortController();
+    const collectionSignal=AbortSignal.any([signal,collecting.signal]);
+    if(cursor.evidence.length && ["plan","decide","act"].includes(cursor.phase) && remaining<=reserveTime){
+      cursor.phase="synthesis";cursor.limitReason="已预留报告撰写时间，依据现有证据收尾。";
+    }
+    if(cursor.evidence.length && ["plan","decide","act"].includes(cursor.phase))collectionTimer=setTimeout(()=>collecting.abort(),Math.min(2147483647,Math.max(1,remaining-reserveTime)));
+    services={...services,onUsage};
+    if(services.decision && (["decide","plan","qa"].includes(cursor.phase) || cursor.phase==="act" && cursor.action?.action==="read")){
+      services.decide=await services.decision(env,input,row.owner,cursor.phase==="qa"?signal:collectionSignal,row.deadline,onUsage);services.strict=true;
+    }
+    if(cursor.phase==="qa"){
+      const result=await Promise.race([reviewDeckBatch(env,input,cursor,row.answer,services,signal),expired]);signal.throwIfAborted();
+      const at=now();
+      progress={...progress,stage:"research-qa",detail:result.detail,qa:cursor.qa,cache:stats};
+      const terminal=result.done?",spent=spent+max(0,?-started),started=0":"";
+      const changed=await db.batch([await putCursor(cursor),db.prepare("UPDATE research_jobs SET status=?,step_no=step_no+1,answer=?,progress=?,updated=max(updated+1,?)"+terminal+" WHERE "+gate+" AND deadline>?")
+        .bind(result.done?"completed":"running",result.answer,JSON.stringify(progress),at,...(result.done?[at]:[]),...args,at)]);
+      guard(changed[1]);return !result.done;
+    }
     if(cursor.phase==="synthesis"){
       const saveDraft=async(answer,summary)=>guard(await db.prepare("UPDATE research_jobs SET answer=?,summary=?,updated=max(updated+1,?) WHERE "+gate).bind(answer,summary,now(),...args).run());
-      if(!cursor.evidence.length && cursor.searches<100){
+      if(!cursor.evidence.length && !cursor.limitReason && cursor.searches<100){
         cursor.phase="act";cursor.action={action:"search",query:cursor.queries.at(-1)||input.messages.at(-1).content.split("<uploaded_document")[0].slice(0,300)};cursor.inFlight=true;cursor.failures=0;
         guard(await (await putCursor(cursor)).run());
         throw Object.assign(new Error("这次未取得网页证据，已保存计划，可以继续检索。"),{status:503});
@@ -92,17 +125,36 @@ export async function researchUnit(env,id,generation,index,services,executor="cl
       guard(await db.prepare("UPDATE research_jobs SET status='running',progress=?,updated=max(updated+1,?) WHERE "+gate).bind(JSON.stringify(progress),now(),...args).run());
       const result=await Promise.race([writeReport(env,row,input,cursor,signal,services,saveDraft),expired]);
       signal.throwIfAborted();
-      const at=now(),updated=await db.prepare("UPDATE research_jobs SET status='completed',step_no=step_no+1,answer=?,summary=?,error='',spent=spent+max(0,?-started),started=0,updated=max(updated+1,?) WHERE "+gate+" AND deadline>?")
-        .bind(result.answer,result.summary,at,at,...args,at).run();
+      const generated=filesIn(result.answer,false,input.format);
+      if(result.answer!==REFUSAL && services.decision && (input.format==="pptx" || generated.some(f=>f.format==="pptx"))){
+        cursor.phase="qa";progress={...progress,stage:"research-qa",detail:"正在复核幻灯片",cache:stats};
+        const changed=await db.batch([await putCursor(cursor),db.prepare("UPDATE research_jobs SET status='running',step_no=step_no+1,answer=?,summary=?,progress=?,updated=max(updated+1,?) WHERE "+gate)
+          .bind(result.answer,result.summary,JSON.stringify(progress),now(),...args)]);
+        guard(changed[1]);return true;
+      }
+      const at=now(),updated=await db.prepare("UPDATE research_jobs SET status='completed',step_no=step_no+1,answer=?,summary=?,progress=?,error='',spent=spent+max(0,?-started),started=0,updated=max(updated+1,?) WHERE "+gate+" AND deadline>?")
+        .bind(result.answer,result.summary,JSON.stringify({...progress,cache:stats}),at,at,...args,at).run();
       if(!updated.meta.changes && at>=row.deadline)await stopJob(db,row,"timed_out","已达到本次研究时限。");
       return false;
     }
-    await Promise.race([advanceResearch(env,input.messages,{cn:input.cn,checkQuery:services.moderate,engine:input.engine,scope:env.AUTH_HASH && env.AUTH_HASH+":"+row.owner,origin:input.origin,signal,
+    try{
+      await Promise.race([advanceResearch(env,input.messages,{cn:input.cn,checkQuery:services.moderate,engine:input.engine,scope:env.AUTH_HASH && env.AUTH_HASH+":"+row.owner,origin:input.origin,signal:collectionSignal,approvals:true,decisionKey:[input.model,input.effort],
       reserve:async c=>guard(await (await putCursor(c)).run()),progress:saveProgress},cursor,services),expired]);
+    }catch(err){
+      if(!collecting.signal.aborted || signal.aborted)throw err;
+      cursor.phase="synthesis";cursor.limitReason="已结束资料收集，预留时间完成报告。";delete cursor.inFlight;
+      await saveProgress({stage:"research-synthesis",detail:cursor.limitReason,plan:cursor.plan,items:cursor.items,allowance:cursor.allowance,cache:stats});
+    }
     signal.throwIfAborted();
     // A plan-only step already has milestones even before the first search.
     progress={...progress,plan:cursor.plan,searches:cursor.searches,pages:cursor.pages,count:cursor.evidence.length};
     sources=sourceCards(cursor.evidence);
+    if(cursor.phase==="approval"){
+      const at=now();
+      await db.batch([await putCursor(cursor),db.prepare("UPDATE research_jobs SET status='awaiting_approval',progress=?,sources=?,spent=spent+max(0,min(?,deadline)-started),started=0,deadline=?,lease='',lease_until=0,advancing=0,updated=max(updated+1,?) WHERE "+gate)
+        .bind(JSON.stringify(progress),JSON.stringify(sources),at,at+approvalWaitMs,at,...args)]);
+      return false;
+    }
     const result=await db.batch([await putCursor(cursor),
       db.prepare("UPDATE research_jobs SET status='running',step_no=step_no+1,progress=?,sources=?,updated=max(updated+1,?) WHERE "+gate).bind(JSON.stringify(progress),JSON.stringify(sources),now(),...args)]);
     return !!result[1].meta.changes;
@@ -113,9 +165,9 @@ export async function researchUnit(env,id,generation,index,services,executor="cl
     // their cursor and partial report available for an intentional continuation.
     if(/D1_|SQLITE_|database is locked/i.test(String(err.message)))throw err;
     const error=services.failure(err);
-    const message=err.status ? error.message : cursor.phase==="synthesis"?"报告生成中断，可以从已保存的正文继续。":"研究中断，可以从上一个步骤继续。";
+    const message=err.status ? error.message : cursor.phase==="qa"?"演示文稿复核中断，原稿已保存，可继续复核。":cursor.phase==="synthesis"?"报告生成中断，可以从已保存的正文继续。":"研究中断，可以从上一个步骤继续。";
     await stopJob(db,row,"interrupted",message);return false;
-  }finally{clearTimeout(timer);}
+  }finally{clearTimeout(timer);clearTimeout(collectionTimer);}
 }
 export async function runResearchWorkflow(env,event,step,services){
   const {id,generation}=event.payload;

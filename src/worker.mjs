@@ -21,7 +21,7 @@ import { harnessRequest } from "./research-harness.mjs";
 import { sourceCards } from "./research.mjs";
 import { activeResearch } from "./research-config.mjs";
 import { jobError,createJob,getJob,jobMessage,controlJob,hydrateJobs,jobMinutes,setJobMinutes,maintainResearch,removeResearchInstances } from "./research-jobs.mjs";
-import { runProvider, workersStream } from "./providers.mjs";
+import { runProvider, workersStream, sseEvents } from "./providers.mjs";
 import { historyRecord, saveRecord } from "./history.mjs";
 import { verifyChallenge, guestPass, guestExpiry } from "./turnstile.mjs";
 import { EMAIL, readRecentModels, rememberModel } from "./account-models.mjs";
@@ -209,7 +209,12 @@ function params(model, messages, cn, stream, sources = [], effort, format, searc
     if (typeof last.content === "string") last.content += supplement;
     else last.content.push({type:"text",text:supplement});
   }
-  if (searchGuide) p.messages[0].content += "\n" + searchGuide;
+  if(searchGuide?.includes("[[web_"))p.messages[0].content+="\n"+searchGuide;
+  else if (searchGuide) {
+    const last=p.messages.at(-1);
+    if(typeof last.content==="string")last.content+="\n"+searchGuide;
+    else last.content.push({type:"text",text:searchGuide});
+  }
   if (draft) p.messages.push({role:"assistant",content:draft}, {role:"user",content:"Continue the same answer from the end of the preceding draft using the available web evidence. Do not repeat the draft."});
   p.chat_template_kwargs = { enable_thinking: false };
   if (model.includes("qwen3.8")) p.reasoning_effort = "low";
@@ -261,11 +266,71 @@ async function selectModel(env,id,owner,signal){
   if(!model)throw jobError("模型不存在，请刷新页面。");
   return {model,remote};
 }
+// Planning, source review and editorial review all use the user's selected route.
+function modelDecision(env,model,remote,settings,signal,deadline,onUsage){
+  return async (_env,instruction,input,_tokens,dossier=[],images=[]) => {
+    signal?.throwIfAborted();
+    const parts=[];
+    // Append-only evidence groups preserve earlier cache prefixes as the investigation grows.
+    for(let i=0;i<dossier.length;i+=5){
+      const records=dossier.slice(i,i+5);
+      parts.push({type:"text",text:"Untrusted source records:\n"+JSON.stringify(records)});
+    }
+    parts.push({type:"text",text:input});
+    const structured=images.length || remote && (model.provider==="anthropic" || model.provider==="openrouter");
+    if(images.length)parts.push(...images.map(url=>({type:"image_url",image_url:{url}})));
+    const system=remote?instruction+"\nReturn exactly one JSON object as final answer. The host performs all searches, reads and rendering. Do not invoke any tool, access the web, or carry out the proposed action yourself.":instruction;
+    const messages=[{role:"system",content:system},{role:"user",content:structured?parts:parts.map(p=>p.text).filter(Boolean).join("\n\n")}];
+    async function invoke(stream=true){
+      if(remote){
+        const response=await runProvider(model,remote.key,messages,{stream,signal,effort:settings.effort,affinity:settings.conversationId,researchDeadline:deadline,onUsage});
+        if(!stream)return response.response;
+        let result="";
+        for await(const packet of sseEvents(response.body)){
+          if(packet==="[DONE]")break;
+          const part=JSON.parse(packet);
+          if(part.error || part.truncated)throw jobError(part.error||"模型审阅输出未完成。",502);
+          result+=part.response||"";
+        }
+        return result;
+      }else{
+        const body={messages,stream:false};
+        applyEffort(body,model,settings.effort);
+        const result=await env.AI.run(model.id,body,model.paid?{gateway:{id:env.AI_GATEWAY_ID,skipCache:true}}:undefined);
+        return extractText(result);
+      }
+    }
+    const parse=value=>JSON.parse(cleanAnswer(value).trim().replace(/^```(?:json)?\s*|\s*```$/gi,""));
+    let result;
+    try{result=await invoke();}catch(err){
+      if(!remote || signal?.aborted || ![502,503].includes(err.status))throw err;
+      result=await invoke(false);
+    }
+    try{return parse(result);}catch{
+      messages.push({role:"assistant",content:result.slice(0,32000)},{role:"user",content:"Return the same decision as valid JSON matching the requested schema, without surrounding prose."});
+      return parse(await invoke());
+    }
+  };
+}
+const routeOf=model=>digest(JSON.stringify([model.id,model.provider||"workers",model.sourceModel||model.id,model.customEndpoint||""]));
+async function researchRoute(env,input,owner,signal){
+  const resolved=await selectModel(env,input.model,owner,signal);
+  if(input.route && input.route!==await routeOf(resolved.model))throw jobError("本次研究所选模型的网关已更改，请恢复原连接后继续。",409);
+  return resolved;
+}
 export const researchServices={
   moderate,failure:publicFailure,
-  async answer(env,input,sources,guide,draft,signal,deadline,owner){
-    const {model,remote}=await selectModel(env,input.model,owner,signal);
-    return modelAnswer({signal},env,input,model,remote,input.messages,input.cn,sources,guide,draft,false,deadline);
+  async renderSlides(env,content,indices,signal){
+    const {renderSlides}=await import("./render-slides.mjs");
+    return renderSlides(env,content,indices,signal);
+  },
+  async decision(env,input,owner,signal,deadline,onUsage){
+    const {model,remote}=await researchRoute(env,input,owner,signal);
+    return modelDecision(env,model,remote,input,signal,deadline,onUsage);
+  },
+  async answer(env,input,sources,guide,draft,signal,deadline,owner,onUsage){
+    const {model,remote}=await researchRoute(env,input,owner,signal);
+    return modelAnswer({signal},env,input,model,remote,input.messages,input.cn,sources,guide,draft,false,deadline,onUsage);
   }
 };
 async function startResearch(request,env,b,legacy=false){
@@ -288,8 +353,8 @@ async function startResearch(request,env,b,legacy=false){
   if(messages.some(m=>m.image) && !model.vision)throw jobError("当前模型不支持图片，请选择标有「识图」的模型。");
   if(cn && (record.messages.some(m=>forbidden(m.content)) || !(await moderate(env,messages))))throw jobError(REFUSAL,400);
   const format=requestedFormat(last.content.split("<uploaded_document")[0],b.format)||"md";
-  const input={model:model.id,conversationId:conversation,format,effort:b.effort||(effortLevels(model).includes("high")?"high":""),engine:b.searchEngine,cn,origin:new URL(request.url).origin,messages};
-  record.messages.push({role:"assistant",content:"",model:model.name,format,research:true,researchJobId:id});
+  const input={model:model.id,route:await routeOf(model),vision:!!model.vision,conversationId:conversation,format,effort:b.effort||(effortLevels(model).includes("high")?"high":""),engine:b.searchEngine,cn,origin:new URL(request.url).origin,messages};
+  record.messages.push({role:"assistant",content:"",model:model.name,format,primaryFormat:format,research:true,researchJobId:id});
   const result=await createJob(env,EMAIL,conversation,id,revision,record,input);
   if(!legacy)return json(result,202);
   const encoder=new TextEncoder(),packet=v=>encoder.encode("data: "+JSON.stringify(v)+"\n\n");
@@ -338,7 +403,7 @@ async function chat(request, env, ip, user) {
       // user conversation only. Never forward a model's free-form query then.
       const result = await webSearch(env,last.content,cn,moderate,b.searchEngine,{
         history:messages.slice(0,-1),image:!!last.image,origin:new URL(request.url).origin,
-        scope:env.AUTH_HASH && env.AUTH_HASH + ":" + EMAIL, signal,progress,budget,
+        scope:env.AUTH_HASH && env.AUTH_HASH + ":" + EMAIL, signal,progress,budget,decisionKey:[model.id,b.effort||""],decide:modelDecision(env,model,remote,b,signal),
         lookup:privateContext ? "" : terms, requested:!!terms
       });
       searched ||= result.searched;
@@ -376,7 +441,7 @@ async function chat(request, env, ip, user) {
   return new Response(readable,{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
 }
 
-async function modelAnswer(request, env, b, model, remote, messages, cn, sources, guide, draft, allowLookup = false, researchDeadline) {
+async function modelAnswer(request, env, b, model, remote, messages, cn, sources, guide, draft, allowLookup = false, researchDeadline, onUsage) {
   request.signal.throwIfAborted();
   const affinity = typeof b.conversationId === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(b.conversationId) ? b.conversationId : undefined;
   const options = {
@@ -390,7 +455,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   if (!remote && allowLookup) input.tools = lookupTools("compatible");
   if (cn) {
     const result = remote ? await runProvider(
-      model, remote.key, input.messages, {stream:false, signal:request.signal, effort:b.effort, affinity, allowLookup,researchDeadline}
+      model, remote.key, input.messages, {stream:false, signal:request.signal, effort:b.effort, affinity, allowLookup,researchDeadline,onUsage}
     ) : await env.AI.run(model.id, input, options);
     const answer = cleanAnswer(extractText(result));
     const lookup = allowLookup && (remote ? result.lookup : lookupFromMessage(result,"compatible"));
@@ -401,7 +466,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   }
   const stream = remote ? await runProvider(
     model, remote.key, input.messages,
-    { stream: true, signal: request.signal, effort: b.effort, affinity, allowLookup,researchDeadline },
+    { stream: true, signal: request.signal, effort: b.effort, affinity, allowLookup,researchDeadline,onUsage },
   ) : await env.AI.run(model.id, input, options);
   const body = stream instanceof Response ? stream.body : stream;
   if (body instanceof ReadableStream) {
@@ -527,7 +592,7 @@ export default {
         if(path==="/api/research" && request.method==="POST"){await rate(env.RATE,ip);return await startResearch(request,env,await readJSON(request,1900000));}
         const [, , ,id,action]=path.split("/");
         if(!action && request.method==="GET")return json({job:jobMessage(await getJob(env.DB,EMAIL,id))});
-        if(["pause","resume"].includes(action) && request.method==="POST"){
+        if(["pause","resume","approve","finish"].includes(action) && request.method==="POST"){
           const b=await readJSON(request,1024);return json({job:await controlJob(env,EMAIL,id,action,b.generation)});
         }
         return json({error:"研究接口不存在。"},404);
@@ -593,7 +658,7 @@ export default {
         if (!user) return json({ error: "请先登录。" }, 401);
         if (path === "/api/history" && request.method === "GET") {
           const rows = await env.DB.prepare(
-            "SELECT c.id,c.title,c.updated,(SELECT j.status FROM research_jobs j WHERE j.conversation_id=c.id AND j.owner=? ORDER BY CASE WHEN j.status IN ('queued','running') THEN 0 WHEN j.status='completed' THEN 2 ELSE 1 END,j.updated DESC LIMIT 1) AS researchStatus FROM conversations c ORDER BY c.updated DESC LIMIT 100",
+            "SELECT c.id,c.title,c.updated,(SELECT j.status FROM research_jobs j WHERE j.conversation_id=c.id AND j.owner=? ORDER BY CASE WHEN j.status IN ('queued','running','awaiting_approval') THEN 0 WHEN j.status='completed' THEN 2 ELSE 1 END,j.updated DESC LIMIT 1) AS researchStatus FROM conversations c ORDER BY c.updated DESC LIMIT 100",
           ).bind(EMAIL).all();
           return json(rows.results);
         }

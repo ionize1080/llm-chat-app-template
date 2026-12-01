@@ -19,7 +19,7 @@ const measure=decorative+`<script>(()=>{
 })();</script>`;
 const shell = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block;overflow:hidden}</style>
+<style>html{color-scheme:light dark}html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block;overflow:hidden}</style>
 <iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="作品内容"></iframe>
 <script>
 if (parent !== window) {

@@ -1,0 +1,22 @@
+import {presentation} from "./office.mjs";
+let loading;
+export function office() {
+  if (!loading) loading=new Promise((resolve,reject)=>{
+    const script=document.createElement("script"); script.src="/office/pptxgen.bundle.js";
+    script.onload=resolve; script.onerror=()=>{ loading=null;script.remove();reject(new Error("文件组件加载失败，请重试。")); };
+    document.head.append(script);
+  });
+  return loading;
+}
+let current;
+export function pptxFile(content){
+  if(current?.content===content)return current.blob;
+  const entry={content,blob:office().then(()=>presentation(content,window.PptxGenJS,window.JSZip))};
+  current=entry;
+  entry.blob.catch(()=>{if(current===entry)current=undefined;});
+  return entry.blob;
+}
+export async function openDeck(content,host){
+  const [{PptxViewer,RECOMMENDED_ZIP_LIMITS},blob]=await Promise.all([import("/vendor/pptx-viewer.mjs"),pptxFile(content)]);
+  return PptxViewer.open(await blob.arrayBuffer(),host,{renderMode:"slide",fitMode:"contain",externalMedia:"block",pdfjs:false,zipLimits:RECOMMENDED_ZIP_LIMITS});
+}
