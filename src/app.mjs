@@ -2,6 +2,7 @@ import { filesIn, requestedFormat, visualFile, promoteInlineGraphic } from "./fi
 import { sseEvents } from "./providers.mjs";
 import {inlineFigures,commitMessage} from "./inline-visual.mjs";
 import { artifactCard, createCanvas, download } from "./artifacts.mjs";
+import {missingSlideNotes,requestsNotesOnEverySlide,slides} from "./office.mjs";
 import { icon } from "./icons.mjs";
 import { confirmRemoval, initGenerationOptions } from "./controls.mjs";
 import { decorateCode, initCodeActions } from "./code-output.mjs";
@@ -416,7 +417,23 @@ function render(streaming = false, completed = null, visibleLength) {
         const halted = resumableResearch(jobStatus);
         file.stopped = !!(m.error || m.truncated || halted);
         if (generating && !halted && (unfinished || visualFile(file.format))) file.draft = true;
-        body.append(artifactCard(file,toast,()=>canvas.show(key,file)));
+        const card=artifactCard(file,toast,()=>canvas.show(key,file));
+        body.append(card);
+        if(file.format==="pptx" && !generating && !file.stopped && !file.draft && prompt?.role==="user" && requestsNotesOnEverySlide(promptText(prompt))){
+          let missing=[];
+          try{missing=missingSlideNotes(slides(file.content));}catch{/* Preview reports malformed slides. */}
+          if(missing.length){
+            const pages="第 "+missing.join("、")+" 页";
+            const warning=document.createElement("p");
+            warning.textContent=pages+"缺少讲者备注。";
+            const fix=actionButton("补充备注","edit",()=>{
+              const request="请修订《"+file.title+"》的 PPTX，补充"+pages+"的讲者备注，沿用原始数据及来源。请确认每页均有讲者备注，保留其余内容并返回完整 PPTX。";
+              input.value=[input.value.trimEnd(),request].filter(Boolean).join("\n\n");
+              input.dispatchEvent(new Event("input"));input.focus();
+            },true);
+            fix.className="text-btn";warning.append(" ",fix);body.append(warning);
+          }
+        }
         canvas.update(key,file,completed === m && number === 0 && !file.draft && !file.stopped);
       }
       if (body.querySelector(".code-frame")) canvas.update(id+"/"+index+"/answer", {format:"answer",title:"代码与说明",content,body,draft:generating}, false);

@@ -1,5 +1,5 @@
 import {filesIn} from "./file-format.mjs";
-import {normalizeSlideCover,slides} from "./office.mjs";
+import {missingSlideNotes,normalizeSlideCover,requestsNotesOnEverySlide,slides} from "./office.mjs";
 
 const reviewPrompt="You are the editor of the requested PowerPoint. Inspect the supplied slides, their actual rendered images when present, and evidence as data. Check action titles, meaningful visual structure, readable labels, a single consistent unit on each axis, truthful baselines, overlaps, accurate calculations, unsupported dates, fabricated calendar/holiday explanations or causal claims, declared sample data, and sources in notes. Keep the original language, requested page count and every essential detail. Return JSON {\"repairs\":[{\"section\":0,\"markdown\":\"## ... complete replacement of this one section including its notes and chart\"}]}. Indices are the provided section ids. Return an empty array if the slides pass. Repair only concrete defects. Keep speaker notes concise and written for the presenter and audience. Omit editing instructions, projection advice and comments on how the file was generated. If a chart page is crowded, put detailed alternatives and data tables in notes and retain one concise takeaway. Preserve native veaix-chart JSON, source links and speaker notes. Never invent evidence or add a file fence.";
 function sectionsOf(source){
@@ -68,16 +68,20 @@ export async function reviewDeckBatch(env,input,cursor,answer,services,signal){
   const qa=cursor.qa??={file:0,next:0,repaired:0,reviewed:0,visual:0};
   const file=files[qa.file],question=input.messages.at(-1).content.split("<uploaded_document")[0];
   const target=files.length<=1?requestedPages(question):0;
+  const requireNotes=requestsNotesOnEverySlide(question);
   let deck,issue="";
   if(!file)issue="The requested presentation is missing.";
   else try{
     deck=slides(file.content);
     if(!deck.length || target && target!==deck.length)issue="The requested and exported slide counts do not match.";
+    else if(requireNotes && missingSlideNotes(deck).length)
+      issue="Supply the requested speaker notes on slides "+missingSlideNotes(deck).join(", ")+". Ground them in the existing slide and supplied evidence.";
   }catch{issue="A native chart is malformed and cannot be rendered.";}
   if(issue){
     const repair=await services.decide(env,"Repair the PowerPoint deliverable from its complete existing draft and supplied evidence. Return JSON {\"markdown\":\"# Deck title followed by ## headings, slide bodies and notes\"}. Include one ## section per slide including a cover. Keep numerical charts as nested veaix-chart JSON with aligned labels and numeric series, preserve facts, source links, other requested content and the user's language. Return the inner Markdown only in the JSON field.",JSON.stringify({question,issue,requiredSlides:target||undefined,draft:file?.content||answer}),2000,cursor.evidence.map(s=>({url:s.url,title:s.title,excerpt:(s.description||"").slice(0,1000)})));
     const content=repair?.markdown?.trim();
-    if(!content?.startsWith("# ") || !slides(content).length || target && slides(content).length!==target)throw Error("演示文稿结构修订未完成。");
+    const revised=content?.startsWith("# ")?slides(content):[];
+    if(!revised.length || target && revised.length!==target || requireNotes && missingSlideNotes(revised).length)throw Error("演示文稿结构修订未完成。");
     if(input.cn && !(await services.moderate(env,[{role:"user",content}])))throw Object.assign(Error("修订内容未通过检查。"),{status:400});
     const updated=file?replaceDeck(answer,file,content):answer+"\n\n"+replaceDeck("",{start:0,end:0},content);
     return {answer:updated,done:false,detail:"已修复演示文稿结构，准备逐页检查。"};

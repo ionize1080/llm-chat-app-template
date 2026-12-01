@@ -2,12 +2,30 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {reviewDeckBatch} from "../src/deck-review.mjs";
 import {filesIn} from "../src/file-format.mjs";
-import {slides} from "../src/office.mjs";
+import {missingSlideNotes,requestsNotesOnEverySlide,slides} from "../src/office.mjs";
 
 const source="# Compare\n\n## Compare\n\nA brief.\n\n## Findings\n\nThe estimate is preliminary.\n\n> Notes: [1](https://source.example.org/data)";
 const file=s=>"~~~~veaix-pptx filename=\"Findings.pptx\"\n"+s+"\n~~~~";
 const input={format:"pptx",vision:true,messages:[{role:"user",content:"恰好两页。"}]};
 const signal=new AbortController().signal;
+test("explicit per-slide notes requests report the exact missing pages and reject incomplete repairs",async()=>{
+  const question="每一页都要有一句台上讲解用的演讲者备注，注明数据来源。";
+  assert(requestsNotesOnEverySlide(question));
+  assert(requestsNotesOnEverySlide("Add speaker notes to each slide."));
+  assert(!requestsNotesOnEverySlide("每页不要演讲者备注。"));
+  assert(!requestsNotesOnEverySlide("Only add speaker notes to page 2."));
+  assert.deepEqual(missingSlideNotes(slides(source)),[1]);
+  const request={format:"pptx",messages:[{role:"user",content:question}]};
+  const repaired=source.replace("A brief.","A brief.\n\n> Notes: Introduce the comparison.");
+  const result=await reviewDeckBatch({},request,{evidence:[]},file(source),{decide:async(_env,_prompt,raw)=>{
+    assert.match(JSON.parse(raw).issue,/slides 1\./);
+    return {markdown:repaired};
+  }},signal);
+  assert(!result.done);
+  assert.deepEqual(missingSlideNotes(slides(filesIn(result.answer,false,"pptx")[0].content)),[]);
+  await assert.rejects(reviewDeckBatch({},request,{evidence:[]},file(source),{decide:async()=>({markdown:source})},signal),/修订未完成/);
+});
+
 test("a cover authored under the deck title keeps its own content, note and review section",async()=>{
   const source=[
     "# 客服响应试点复盘", "是否扩大试点？建议先延长观察。", "> Notes: 展示开场决策。",

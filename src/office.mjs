@@ -88,6 +88,15 @@ function slideNote(block){
   return [text,...links].join("\n");
 }
 const speakerNoteLabel = /^(?:notes?|speaker notes?|讲者备注|演讲备注|备注)\s*[:：]/i;
+export function requestsNotesOnEverySlide(prompt) {
+  return String(prompt).split(/[。！？；.!?;\n]/).some(sentence=>
+    /每(?:一)?[页张]|各[页张]|(?:every|each|all)\s+slides?/i.test(sentence) &&
+    /备注|speaker notes?|presenter notes?/i.test(sentence) &&
+    !/(?:不必|无需|不需要|不要|省略|without|omit|\bno)\s*(?:任何|添加|加入|写|include|add)?\s*(?:讲者|演讲者?|演示者|讲师|speaker|presenter)?\s*(?:备注|notes?)/i.test(sentence));
+}
+export function missingSlideNotes(pages) {
+  return pages.flatMap((page,index)=>page.notes.some(note=>note.trim())?[]:[index+1]);
+}
 
 // Some model responses put a complete cover under the deck title instead of
 // repeating it as a slide heading. A dedicated speaker note distinguishes that
