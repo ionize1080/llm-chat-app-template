@@ -14,7 +14,7 @@ export async function verifyDeployment(base, credentials) {
   const home = await call("/");
   assert.equal(home.status, 200);
   const html = await home.text();
-  for (const marker of ["keys-dialog", "provider-filter", "logo-symbol.png", "#fffaf5"])
+  for (const marker of ["keys-dialog", "provider-filter", "logo-symbol-192.webp", "#fffaf5"])
     assert(html.includes(marker), `Missing released UI marker: ${marker}`);
   const catalogResponse = await call("/api/models");
   assert.equal(catalogResponse.status, 200);

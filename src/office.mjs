@@ -87,8 +87,27 @@ function slideNote(block){
   const links=[...new Set(runs.map(run=>run.link).filter(url=>url && !text.includes(url)))];
   return [text,...links].join("\n");
 }
+const speakerNoteLabel = /^(?:notes?|speaker notes?|讲者备注|演讲备注|备注)\s*[:：]/i;
+
+// Some model responses put a complete cover under the deck title instead of
+// repeating it as a slide heading. A dedicated speaker note distinguishes that
+// cover from the unnumbered prefaces in existing presentations.
+export function normalizeSlideCover(source) {
+  const header = /^(\s*#[ \t]+[^\r\n]+)\r?\n/.exec(source);
+  if (!header || /^\s*##[ \t]+/.test(source.slice(header[0].length))) return source;
+  const tokens = marked.lexer(source, {gfm:true});
+  const firstSlide = tokens.findIndex(t => t.type === "heading" && t.depth === 2);
+  if (firstSlide < 1) return source;
+  const title = tokens.find(t => t.type === "heading" && t.depth === 1)?.text;
+  const nextTitle = tokens[firstSlide].text;
+  if (!title || nextTitle === title || /^(?:cover\b|封面)/i.test(nextTitle)) return source;
+  const opening = tokens.slice(0,firstSlide);
+  if (!opening.some(t => t.type === "blockquote" && speakerNoteLabel.test(t.text.trim()))) return source;
+  return header[0] + "\n## " + title + "\n" + source.slice(header[0].length);
+}
+
 export function slides(content) {
-  const deck = blocks(content,true), pages = [], deckTitle=deck.find(b=>b.kind==="title")?.text||"";
+  const deck = blocks(normalizeSlideCover(content),true), pages = [], deckTitle=deck.find(b=>b.kind==="title")?.text||"";
   const firstSlide=deck.findIndex(b=>b.kind==="heading" && b.level===2);
   const intro=firstSlide>0 ? deck.splice(0,firstSlide).filter(b=>b.kind!=="title" && b.text).map(b=>b.text) : [];
   let page, used = 0, section=-1;
@@ -102,7 +121,7 @@ export function slides(content) {
     if (block.kind === "title" || (block.kind === "heading" && block.level === 2)) { section++;start(block.text); continue; }
     if (block.kind === "break" || block.kind === "rule") continue;
     if (!page) start("演示文稿");
-    if (block.kind === "quote" && /^(?:notes?|speaker notes?|讲者备注|演讲备注|备注)\s*[:：]/i.test(block.text)) {
+    if (block.kind === "quote" && speakerNoteLabel.test(block.text)) {
       const links=[...new Set(block.runs.map(r=>r.link).filter(Boolean))];
       page.notes.push([block.text.replace(/^[^:：]+[:：]\s*/,""),...links.filter(url=>!block.text.includes(url))].join("\n")); continue;
     }
@@ -151,11 +170,12 @@ export function slides(content) {
   if(pages.length && intro.length) pages[0].notes.unshift(...intro);
   return pages;
 }
+const titleFrame = cover => ({x:.77,y:cover?2.05:.65,w:11.75,h:cover?1.92:1.08});
 export function slideGeometry(page,index){
   const cover=index===0 && !page.items.some(b=>b.kind==="chart") && (!page.items.length || page.title===page.deckTitle || /^cover\b/i.test(page.title) || page.title.startsWith("封面"));
   const nominal=cover?44:32,needed=lineWidth(page.title)*nominal*.5/72;
   const titleSize=needed>10.9 && needed<15.7?Math.floor(nominal*10.9/needed):nominal;
-  const title={x:.77,y:cover?2.05:.65,w:11.75,h:cover?1.92:1.08,fontSize:titleSize};
+  const title={...titleFrame(cover),fontSize:titleSize};
   const contentTop=cover?4.18:1.92;
   function column(blocks,x,y,w,h){
     const units=blocks.map(b=>slideItemHeight(b)*(b.kind==="table" || b.kind==="chart"?1:Math.max(1,11.6/w)));
@@ -201,10 +221,18 @@ export async function presentation(content, Library, ZipLibrary) {
   const doc = new Library(), pages = slides(content);
   doc.layout="LAYOUT_WIDE"; doc.author="VEAIX"; doc.title=blocks(content)[0]?.text || "演示文稿";
   doc.theme={headFontFace:"Microsoft YaHei",bodyFontFace:"Microsoft YaHei",lang:"zh-CN"};
+  for (const cover of [true,false]) {
+    doc.defineSlideMaster({
+      title:cover?"VEAIX Cover":"VEAIX Content",
+      background:{color:cover?"263E3A":"FFFCF7"},
+      objects:[{placeholder:{options:{name:"slideTitle",type:"title",...titleFrame(cover),
+        margin:0,align:"left",valign:"mid",bold:true,fontFace:"Microsoft YaHei",color:cover?"FFFFFF":"263E3A"}}}]
+    });
+  }
   for (const [index,page] of pages.entries()) {
-    const slide=doc.addSlide(), layout=slideGeometry(page,index),{cover,scale}=layout;
-    slide.background={color:cover?"263E3A":"FFFCF7"};
-    const tx=(text,opts)=>slide.addText(text,{fontFace:"Microsoft YaHei",margin:0,fit:"shrink",color:"263E3A",...opts});
+    const layout=slideGeometry(page,index),{cover,scale}=layout;
+    const slide=doc.addSlide({masterName:cover?"VEAIX Cover":"VEAIX Content"});
+    const tx=(text,opts)=>slide.addText(text,{isTextBox:true,fontFace:"Microsoft YaHei",margin:0,fit:"shrink",color:"263E3A",...opts});
     const rich=rs=>rs.map(r=>({text:r.text,options:{bold:r.bold,italic:r.italic,...(r.link?{hyperlink:{url:r.link}}:{})}}));
     const rule=(x,y,w,h,color)=>slide.addShape(doc.ShapeType.rect,{x,y,w,h,line:{transparency:100},fill:{color}});
     if(cover)rule(.79,1.70,.70,.065,"E6A877");
@@ -213,13 +241,17 @@ export async function presentation(content, Library, ZipLibrary) {
       if(page.deckTitle && page.deckTitle!==page.title)tx(page.deckTitle,{x:.77,y:.23,w:11.78,h:.22,fontSize:10,color:"52655E"});
     }
     if(layout.divider)rule(layout.divider,2,.014,4.54,"D0D9D0");
-    tx(page.title,{...layout.title,bold:true,color:cover?"FFFFFF":"263E3A"});
+    tx(page.title,{placeholder:"slideTitle",fontSize:layout.title.fontSize});
     for (const {block:b,...box} of layout.items) {
       if(b.kind==="chart"){
         const chart=b.chart;
+        const labelBars=chart.type==="bar" && box.w>=7 && chart.labels.length*chart.series.length<=8 &&
+          chart.series.every(series=>series.values.every(value=>value===null || String(value).length<=5));
         slide.addChart(doc.ChartType[chart.type],chart.series.map(s=>({name:s.name,labels:chart.labels,values:s.values})),{
           x:box.x,y:box.y,w:box.w,h:box.h,barDir:"col",barGrouping:"clustered",...(chart.type==="bar"?{valAxisMinVal:Math.min(0,...chart.series.flatMap(s=>s.values).filter(Number.isFinite)),...(chart.series.every(s=>s.values.every(n=>n===null || n<=0))?{valAxisMaxVal:0}:{})}:{}),showTitle:true,title:chart.title,titleFontSize:16,titleColor:"263E3A",
-          showLegend:chart.series.length>1,legendPos:"b",legendFontSize:11,showValue:false,showCatName:false,
+          showLegend:chart.series.length>1,legendPos:"b",legendFontSize:11,
+          showValue:labelBars,showCatName:false,
+          ...(labelBars?{dataLabelPosition:"outEnd",dataLabelColor:"263E3A"}:{}),
           showValAxisTitle:!!chart.unit,valAxisTitle:chart.unit,valAxisTitleFontSize:11,valAxisLabelFontSize:12,catAxisLabelFontSize:12,
           catAxisLabelColor:"41524D",valAxisLabelColor:"41524D",catAxisTitleFontFace:"Microsoft YaHei",catAxisLabelFontFace:"Microsoft YaHei",valAxisLabelFontFace:"Microsoft YaHei",
           valGridLine:{color:"D8DDD6",size:.6},catAxisLineColor:"A9B5AD",valAxisLineShow:false,showMarker:chart.type==="line",lineSize:2,

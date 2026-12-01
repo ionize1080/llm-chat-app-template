@@ -13,6 +13,8 @@ import { MODELS, retiredModels, cleanAnswer, extractText } from "./shared.mjs";
 import { initResearchClient } from "./research-client.mjs";
 import { activeResearch, researchId, resumableResearch } from "./research-config.mjs";
 import { researchView } from "./research-view.mjs";
+import { researchSourceTitle } from "./research-state.mjs";
+import { linkResearchCitations } from "./research-citations.mjs";
 import { publicURL, searchIntent } from "./search.mjs";
 const $ = (s) => document.querySelector(s);
 let user = null,
@@ -139,17 +141,32 @@ function enable() {
   $("#keys-open").disabled = busy;
   document
     .querySelectorAll("[data-mode],#new-chat")
-    .forEach((e) => (e.disabled = busy));
+    .forEach((e) => (e.disabled = busy || loadingFile));
 }
 function scrollEnd() {
   historyAtStart="";
   scroll.scrollTop = scroll.scrollHeight;
 }
 function sidebar(open) {
+  const drawer = $("#sidebar");
+  const menu = $("#menu");
+  const wasOpen = document.body.classList.contains("sidebar-open");
+  const mobile = matchMedia("(max-width:760px)").matches;
   document.body.classList.toggle("sidebar-open", open);
   $("#shade").hidden = !open;
-  $("#sidebar").inert = !open && matchMedia("(max-width:760px)").matches;
-  $("#menu").setAttribute("aria-expanded", String(open));
+  drawer.inert = mobile && !open;
+  $("main").inert = open;
+  $(".skip-link").inert = open;
+  menu.setAttribute("aria-expanded", String(open));
+  if (open) {
+    drawer.setAttribute("role", "dialog");
+    drawer.setAttribute("aria-modal", "true");
+    $("#sidebar-close").focus();
+  } else {
+    drawer.removeAttribute("role");
+    drawer.removeAttribute("aria-modal");
+    if (wasOpen && mobile) menu.focus();
+  }
 }
 function setMode(next) {
   if (busy) return;
@@ -219,6 +236,15 @@ function setMode(next) {
       ? "登录后可以生成图片并下载。"
       : "可以聊文字，也可以带上一张图片或一份文件。";
   enable();
+}
+function mayLeaveDraft() {
+  if (loadingFile) return false;
+  if (!input.value.trim() && !attachment) return true;
+  return confirmRemoval("放弃当前草稿？", "继续后将清空尚未发送的消息和附件。", "放弃草稿");
+}
+async function startConversation(next = mode) {
+  if (busy || verifying || !await mayLeaveDraft()) return;
+  reset(next);
 }
 function reset(next = mode) {
   if (busy || verifying) return;
@@ -386,6 +412,7 @@ function render(streaming = false, completed = null, visibleLength) {
       for (const [number,file] of files.entries()) {
         const key = id + "/" + index + "/" + number;
         file.research = m.research;
+        if(m.research && file.format==="md")file.content=linkResearchCitations(file.content,m.sources);
         const halted = resumableResearch(jobStatus);
         file.stopped = !!(m.error || m.truncated || halted);
         if (generating && !halted && (unfinished || visualFile(file.format))) file.draft = true;
@@ -439,12 +466,13 @@ function render(streaming = false, completed = null, visibleLength) {
         link.rel = "noopener noreferrer";
         const title = document.createElement("strong"),
           host = document.createElement("small");
-        title.textContent = String(source.title).slice(0, 180);
+        title.textContent = String(m.research?researchSourceTitle(source):source.title).slice(0, 180);
         const number = document.createElement("span");
         number.className = "source-number";
         number.textContent = String(i + 1);
         const engine = { exa: "Exa", linkup: "Linkup", ceramic: "Ceramic" }[source.engine];
-        host.textContent = [new URL(url).hostname, source.read ? "已读正文" : source.unavailable ? "仅有摘录，正文未能读取" : engine].filter(Boolean).join(" · ");
+        const coverage=source.read?"已读正文":source.unavailable?"仅有摘录，正文未能读取":m.research?"搜索摘要":"";
+        host.textContent = [new URL(url).hostname,coverage,!source.read&&!source.unavailable?engine:""].filter(Boolean).join(" · ");
         const text = document.createElement("span");
         text.append(title, host);
         link.append(number, text);
@@ -503,6 +531,10 @@ async function openConversation(h,fromSidebar=false) {
         const nextModel = retiredModels.get(b.model) || b.model;
         if (!models.some(m=>m.id===nextModel)) await modelHub.refresh();
         if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch || busy) return;
+        if (fromSidebar && (input.value.trim() || attachment || loadingFile)) {
+          if (!await mayLeaveDraft()) return;
+          if (!user || owner !== user || auth !== authEpoch || request !== historyRequestEpoch || busy) return;
+        }
         canvas.reset(); editing?.cancel();
         input.value = ""; input.style.height = "auto";
         id = h.id;chatURL(id);
@@ -1001,15 +1033,23 @@ document.querySelectorAll("[data-prompt]").forEach(
 );
 document
   .querySelectorAll("[data-mode]")
-  .forEach((e) => (e.onclick = () => reset(e.dataset.mode)));
-$("#new-chat").onclick = () => reset();
+  .forEach((e) => (e.onclick = () => startConversation(e.dataset.mode)));
+$("#new-chat").onclick = () => startConversation();
 $("#menu").onclick = () => sidebar(true);
+$("#menu").setAttribute("aria-controls", "sidebar");
+$("#sidebar-close").onclick = () => sidebar(false);
 $("#shade").onclick = () => sidebar(false);
+$("#sidebar").addEventListener("keydown", e => {
+  if (e.key !== "Tab" || !document.body.classList.contains("sidebar-open")) return;
+  const first = $("#sidebar .brand"), last = $("#account");
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
 $("#refresh-history").onclick = refreshHistory;
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "k") {
     e.preventDefault();
-    reset();
+    if (!document.querySelector("dialog[open]")) void startConversation();
   }
   if (e.key === "Escape") sidebar(false);
 });
@@ -1018,6 +1058,7 @@ document
   .forEach((e) => (e.onclick = () => e.closest("dialog").close()));
 $("#account").onclick = () => {
   if (busy) return;
+  if (document.body.classList.contains("sidebar-open")) sidebar(false);
   researchClient.settings();$("#account-dialog").showModal();
 };
 $("#settings-login").onclick=()=>{$("#account-dialog").close();$("#login-dialog").showModal();};

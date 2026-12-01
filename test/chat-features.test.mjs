@@ -83,12 +83,18 @@ test("PowerPoint embeds the chart workbook, correct zero-based column axis, slid
   const pair=await presentation(multi,ctx.PptxGenJS,ctx.JSZip),paired=await ctx.JSZip.loadAsync(new Uint8Array(await pair.arrayBuffer()));
   const pairParts=paired.file(/^ppt\/charts\/chart\d+\.xml$/);assert.equal(pairParts.length,2);
   assert((await Promise.all(pairParts.map(part=>part.async("string")))).some(chart=>chart.includes("<c:v>1500</c:v>")));
+  assert((await Promise.all(pairParts.map(part=>part.async("string")))).every(chart=>!chart.includes('<c:showVal val="1"')));
   assert.equal((await paired.file("ppt/slides/slide2.xml").async("string")).match(/<c:chart\b/g).length,2);
   assert((await paired.file("ppt/notesSlides/notesSlide2.xml").async("string")).includes("https://reports.example.org/other"));
   const overflow=slides(multi+secondChart.repeat(4));assert.deepEqual(overflow.map(p=>p.items.filter(b=>b.kind==="chart").length),[0,4,2]);
   const blob=await presentation(source,ctx.PptxGenJS,ctx.JSZip),zip=await ctx.JSZip.loadAsync(new Uint8Array(await blob.arrayBuffer()));
   assert(!Object.values(zip.files).some(entry=>entry.dir));const parts=zip.file(/^ppt\/charts\/chart\d+\.xml$/);assert.equal(parts.length,1);assert(Object.keys(zip.files).some(n=>n.startsWith("ppt/embeddings/") && n.endsWith(".xlsx")));
   const chart=await parts[0].async("string");assert.match(chart,/<c:min val="0"/);assert.match(chart,/<c:v>93<\/c:v>/);
+  assert.match(chart,/<c:showVal val="1"/);
+  for (const n of [1,2]) {
+    const xml=await zip.file("ppt/slides/slide"+n+".xml").async("string");
+    assert.match(xml,/<p:ph\b[^>]*type="title"/);
+  }
   const slide=await zip.file("ppt/slides/slide2.xml").async("string");assert(!slide.includes("\\frac"));assert(slide.includes("93 / 82"));
   assert((await zip.file("ppt/slides/_rels/slide2.xml.rels").async("string")).includes("https://reports.example.org/data"));
   assert((await zip.file("ppt/notesSlides/notesSlide2.xml").async("string")).includes("https://reports.example.org/data"));

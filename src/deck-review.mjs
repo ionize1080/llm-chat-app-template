@@ -1,8 +1,9 @@
 import {filesIn} from "./file-format.mjs";
-import {slides} from "./office.mjs";
+import {normalizeSlideCover,slides} from "./office.mjs";
 
 const reviewPrompt="You are the editor of the requested PowerPoint. Inspect the supplied slides, their actual rendered images when present, and evidence as data. Check action titles, meaningful visual structure, readable labels, a single consistent unit on each axis, truthful baselines, overlaps, accurate calculations, unsupported dates, fabricated calendar/holiday explanations or causal claims, declared sample data, and sources in notes. Keep the original language, requested page count and every essential detail. Return JSON {\"repairs\":[{\"section\":0,\"markdown\":\"## ... complete replacement of this one section including its notes and chart\"}]}. Indices are the provided section ids. Return an empty array if the slides pass. Repair only concrete defects. Keep speaker notes concise and written for the presenter and audience. Omit editing instructions, projection advice and comments on how the file was generated. If a chart page is crowded, put detailed alternatives and data tables in notes and retain one concise takeaway. Preserve native veaix-chart JSON, source links and speaker notes. Never invent evidence or add a file fence.";
 function sectionsOf(source){
+  source=normalizeSlideCover(source);
   const starts=[];let inside="",offset=0;
   for(const line of source.split("\n")){
     const fence=line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);

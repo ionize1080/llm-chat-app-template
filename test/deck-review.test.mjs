@@ -8,6 +8,30 @@ const source="# Compare\n\n## Compare\n\nA brief.\n\n## Findings\n\nThe estimate
 const file=s=>"~~~~veaix-pptx filename=\"Findings.pptx\"\n"+s+"\n~~~~";
 const input={format:"pptx",vision:true,messages:[{role:"user",content:"恰好两页。"}]};
 const signal=new AbortController().signal;
+test("a cover authored under the deck title keeps its own content, note and review section",async()=>{
+  const source=[
+    "# 客服响应试点复盘", "是否扩大试点？建议先延长观察。", "> Notes: 展示开场决策。",
+    "## 试点前后", "四个测量值。", "> 讲者备注：解释图表。",
+    "## 两队降幅", "精确数据", "## 方法局限", "样本量未知", "## 下一步", "再试运行四周"
+  ].join("\n\n");
+  const deck=slides(source);
+  assert.deepEqual(deck.map(page=>page.title),["客服响应试点复盘","试点前后","两队降幅","方法局限","下一步"]);
+  assert.equal(deck[0].items[0].text,"是否扩大试点？建议先延长观察。");
+  assert.deepEqual(deck.slice(0,2).map(page=>page.notes),[["展示开场决策。"],["解释图表。"]]);
+  const reviews=[],cursor={evidence:[]},request={format:"pptx",messages:[{role:"user",content:"严格 5 页"}]};
+  const services={decide:async(_env,_prompt,raw)=>{
+    reviews.push(...JSON.parse(raw).slides);
+    return {repairs:[]};
+  }};
+  const first=await reviewDeckBatch({},request,cursor,file(source),services,signal);
+  const last=await reviewDeckBatch({},request,cursor,first.answer,services,signal);
+  assert(last.done);
+  assert.deepEqual(reviews.map(s=>s.section),[0,1,2,3,4]);
+  assert.match(reviews[0].markdown,/^## 客服响应试点复盘/);
+  assert.match(reviews[1].markdown,/^## 试点前后/);
+  assert.equal(slides(source.replace("## 试点前后","## 客服响应试点复盘")).length,4);
+});
+
 test("only the selected reviewer's affected slide is replaced, then rendered and verified again",async()=>{
   const renders=[],cursor={evidence:[]};
   const calls=[],services={renderSlides:async(_e,versions,ids)=>{renders.push(ids);return [versions].flat().flatMap(v=>ids.map(i=>v.includes("has uncertainty")?"revised-"+i:"original-"+i));},decide:async(_e,_p,raw,_n,_sources,images)=>{

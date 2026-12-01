@@ -94,15 +94,20 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
     const picker = $("#model-picker");
     const modelAnchor = $("#model-trigger").getBoundingClientRect();
     const trigger = modelAnchor.width ? modelAnchor : $("#input").getBoundingClientRect();
-    const width = Math.min(480, innerWidth - 24), left = Math.max(12, Math.min(trigger.left, innerWidth - width - 12));
+    const viewport = window.visualViewport;
+    const top = viewport?.offsetTop || 0, leftEdge = viewport?.offsetLeft || 0;
+    const rightEdge = leftEdge + (viewport?.width || innerWidth);
+    const bottomEdge = top + (viewport?.height || innerHeight);
+    const width = Math.min(480, rightEdge - leftEdge - 24);
+    const left = Math.max(leftEdge + 12, Math.min(trigger.left, rightEdge - width - 12));
+    const above = Math.min(trigger.top - 10, bottomEdge - 12);
+    const bottom = above - top >= 332 ? above : bottomEdge - 12;
+    const height = Math.min(660, Math.max(0, bottom - top - 12));
     picker.style.width = width + "px";
     picker.style.left = left + "px";
-    picker.style.bottom = Math.max(12, innerHeight - trigger.top + 10) + "px";
-    picker.style.maxHeight = Math.min(660, Math.max(220, trigger.top - 22)) + "px";
-    if (trigger.top < 260) {
-      picker.style.bottom = "12px";
-      picker.style.maxHeight = (innerHeight - 24) + "px";
-    }
+    picker.style.top = (bottom - height) + "px";
+    picker.style.height = height + "px";
+    picker.style.maxHeight = height + "px";
   }
   function open() {
     if (getBusy()) return;
@@ -383,6 +388,8 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
   document.addEventListener("pointerdown",e=>{if(!e.target.closest(".model-control,#model-picker,#browse-models"))close();});
   document.addEventListener("focusin",e=>{if(!e.target.closest(".model-control,#model-picker,#browse-models"))close();});
   window.addEventListener("resize",position);
+  window.visualViewport?.addEventListener("resize",position);
+  window.visualViewport?.addEventListener("scroll",position);
   return {render,close,refresh,authChanged,openKeys,remember,restoreDefault,selectForConversation,
     get restoring() { return !!pendingDefault; }, flushWrites: () => Promise.all(writes)};
 }

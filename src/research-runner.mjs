@@ -32,7 +32,8 @@ function noteSearchExcerpts(answer,format,question,count){
 async function writeReport(env,row,input,cursor,signal,services,writeDraft){
   const evidence=researchFindings(cursor);
   if(!evidence.sources.length && !evidence.limitReason)throw Error("未取得可核实的来源，可以继续检索。");
-  const guide=reportGuide+"\nAs-of date: "+new Date().toISOString().slice(0,10)+"\nOutstanding evidence gaps: "+(evidence.gaps||"none reported")+"\nPlan: "+JSON.stringify(evidence.plan)+(evidence.limitReason?"\nCollection limitation: "+evidence.limitReason:"")+
+  const excerptGuide=evidence.sources.some(s=>!s.read)?"\nFor each rule, exception, quotation or numerical claim, verify that the cited source's supplied passage explicitly supports that exact subject and section. Search excerpts can combine neighbouring sections, and their suggested titles may disagree with their URLs. Do not transfer an exception between sections or attribute a claim to a source that lacks the passage. Omit nonessential unsupported claims; state a gap when it affects the requested answer.":"";
+  const guide=reportGuide+excerptGuide+"\nAs-of date: "+new Date().toISOString().slice(0,10)+"\nOutstanding evidence gaps: "+(evidence.gaps||"none reported")+"\nPlan: "+JSON.stringify(evidence.plan)+(evidence.limitReason?"\nCollection limitation: "+evidence.limitReason:"")+
     (row.answer?"\nContinue from the last character of the existing partial report, including inside an open file fence. Keep its original format.":"");
   let part="",summary=row.summary,ended=false,cut=false,lastWrite=0,changed=false;
   const draft=()=>mergeDraft(row.answer,part);

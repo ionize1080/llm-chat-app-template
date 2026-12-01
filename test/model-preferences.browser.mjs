@@ -319,6 +319,78 @@ test("options dismiss on outside click, focus and Escape, including nested picke
   assert.equal(await page.locator("#generation-panel").evaluate(el=>getComputedStyle(el).animationName),"none");
 });
 
+test("starting a conversation or visiting history preserves an unsent draft on cancel", async () => {
+  await historyEntry("保留的对话", base.id, "chat", 1);
+  await visit(page); await login(page);
+  const input = page.locator("#input");
+  const confirm = page.locator("#confirm-dialog");
+  await input.fill("未发送的文字");
+  await page.locator("#file").setInputFiles({name:"草稿.txt",mimeType:"text/plain",buffer:Buffer.from("附件")});
+  await page.locator("#attachments .attachment").waitFor();
+  for (const navigate of [
+    () => page.locator("#new-chat").click(),
+    () => input.press("Control+k"),
+    () => page.locator("[data-mode=image]").click(),
+    () => page.getByRole("button", {name:"保留的对话",exact:true}).click(),
+  ]) {
+    await navigate();
+    await confirm.getByRole("button", {name:"取消"}).click();
+    assert.equal(await input.inputValue(), "未发送的文字");
+    assert.match(await page.locator("#attachments").innerText(), /草稿.txt/);
+    assert.equal(await page.locator("#workspace-label").innerText(), "自由对话");
+  }
+  await input.fill("");
+  await input.press("Control+k");
+  await confirm.getByRole("button", {name:"放弃草稿"}).click();
+  await page.locator("#attachments .attachment").waitFor({state:"detached"});
+  assert.equal(await page.locator("#attachments .attachment").count(), 0);
+  await input.press("Control+k");
+  assert(!await confirm.isVisible());
+});
+
+test("mobile navigation contains focus and returns it to its opener", async () => {
+  await page.setViewportSize({width:390,height:844});
+  await visit(page);
+  const menu = page.locator("#menu");
+  const focused = () => page.evaluate(() => document.activeElement.id);
+  await menu.click();
+  assert.equal(await focused(), "sidebar-close");
+  assert(await page.locator("main").evaluate(el => el.inert));
+  await page.keyboard.press("Tab");
+  assert.equal(await focused(), "new-chat");
+  await page.locator("#account").focus();
+  await page.keyboard.press("Tab");
+  assert(await page.locator("#sidebar .brand").evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await focused(), "account");
+  await page.keyboard.press("Escape");
+  assert.equal(await focused(), "menu");
+  await menu.click();
+  await page.locator("#account").click();
+  await page.locator("#account-dialog .dialog-close").click();
+  assert.equal(await focused(), "menu");
+  assert.equal(await menu.getAttribute("aria-expanded"), "false");
+});
+
+test("model search field stays in place when filters empty the list", async () => {
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await visit(page);
+  for (const [width,height] of [[1440,900],[390,844],[844,390]]) {
+    await page.setViewportSize({width,height});
+    await page.locator("#model-trigger").click();
+    const field = page.locator("#model-search");
+    await field.fill("");
+    const before = await field.boundingBox();
+    await field.fill("no-such-qa-model");
+    await page.locator(".model-empty").waitFor();
+    const after = await field.boundingBox();
+    assert(Math.abs(before.y - after.y) < 1);
+    const footer = await page.locator(".picker-footer").boundingBox();
+    assert(footer.y + footer.height <= height);
+    await page.keyboard.press("Escape");
+  }
+});
+
 test("history scrolls by wheel and keyboard without consuming space for a scrollbar",async()=>{
   for(let n=0;n<35;n++) await historyEntry("历史 "+n,base.id,"chat",n+1);
   await visit(page);await login(page);
@@ -685,8 +757,13 @@ test("reading layout reserves a compact header and composer and grows only up to
     await page.setViewportSize(size);await input.fill("");
     assert.equal(await page.getByText("给每个想法，多一点可能").count(),0);
     const empty=await input.boundingBox(),room=await area.boundingBox(),head=await page.locator("main>header").boundingBox();
-    assert(head.height<=48 && empty.height<=37 && room.height>size.height*.69,JSON.stringify({empty,room,head}));
-    await input.fill("第一行\n第二行\n第三行");const three=await input.boundingBox();assert(three.height>empty.height+25);
+    const lineHeight=await input.evaluate(n=>parseFloat(getComputedStyle(n).lineHeight));
+    assert(head.height<=48 && room.height>size.height*.65,JSON.stringify({empty,room,head}));
+    await input.fill("第一行\n第二行");
+    assert.equal((await input.boundingBox()).height,empty.height);
+    assert(await input.evaluate(n=>n.scrollHeight<=n.clientHeight));
+    await input.fill("第一行\n第二行\n第三行");const three=await input.boundingBox();
+    assert(three.height>=empty.height+lineHeight-1);
     await input.fill(Array(45).fill("多行内容").join("\n"));const full=await input.boundingBox();
     assert(full.height<=Math.min(168,size.height*.26)+1);assert(await input.evaluate(n=>n.scrollHeight>n.clientHeight));
     await input.fill("短句");assert.equal((await input.boundingBox()).height,empty.height);

@@ -6,16 +6,17 @@
   <meta name="theme-color" content="#fffaf5" />
   <meta name="description" content="VEAIX：一个安静的 AI 工作空间。对话、阅读与创作，自由选择模型，连接自己的 API 密钥。" />
   <title>VEAIX · 想法，从这里开始</title>
-  <link rel="icon" href="/logo-symbol.png" type="image/png" />
+  <link rel="icon" href="/logo-symbol-192.webp" type="image/webp" />
   <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/katex.css" />
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#input">跳到输入框</a>
-  <button class="shade" id="shade" aria-label="关闭侧边栏" hidden></button>
+  <button class="shade" id="shade" aria-hidden="true" tabindex="-1" hidden></button>
   <aside id="sidebar" aria-label="工作空间导航">
-    <a class="brand" href="/" aria-label="VEAIX 首页"><img class="brand-mark" src="/logo-symbol.png" alt="" width="36" height="36" /><img class="brand-wordmark" src="/logo-wordmark.svg" alt="VEAIX" width="108" height="24" /></a>
+    <a class="brand" href="/" aria-label="VEAIX 首页"><img class="brand-mark" src="/logo-symbol-192.webp" alt="" width="36" height="36" /><img class="brand-wordmark" src="/logo-wordmark.svg" alt="VEAIX" width="108" height="24" /></a>
+    <button id="sidebar-close" class="mobile icon-btn" type="button" aria-label="关闭侧边栏"><span data-icon="close"></span></button>
     <button id="new-chat" class="new-chat"><span></span>开启新对话<kbd>Ctrl K</kbd></button>
     <nav class="workspace-nav" aria-label="创作工具"><button class="nav active" data-mode="chat"><span></span>自由对话</button><button class="nav" data-mode="image"><span></span>图片创作</button></nav>
     <div class="history-heading"><span>最近的对话</span><button id="refresh-history" class="icon-btn" title="刷新历史记录" aria-label="刷新历史记录"></button></div>
@@ -28,14 +29,14 @@
   <main>
     <header><div class="header-left"><button id="menu" class="icon-btn mobile" aria-label="打开侧边栏"></button><span id="workspace-label">自由对话</span></div><div class="header-actions"><span class="workspace-status"><span class="status-dot"></span><span id="session-status">临时对话</span></span><button id="export" class="text-btn" title="导出当前对话"></button><button id="theme" class="icon-btn" aria-label="切换深浅主题" title="切换深浅主题"></button></div></header>
     <section id="scroll-area" aria-label="对话内容">
-      <div id="welcome" class="welcome"><img class="welcome-mark" src="/logo-symbol.png" width="44" height="44" alt="" /><h1>想法，<span>从这里开始。</span></h1><p id="welcome-description">一起探索问题、梳理灵感，把好奇变成下一步。</p>
+      <div id="welcome" class="welcome"><img class="welcome-mark" src="/logo-symbol-192.webp" width="44" height="44" alt="" /><h1>想法，<span>从这里开始。</span></h1><p id="welcome-description">一起探索问题、梳理灵感，把好奇变成下一步。</p>
         <div class="suggestions"><button data-prompt="请帮我把下面的想法整理成清晰、可执行的计划："><span></span><strong>梳理一个想法</strong><small>让灵感落到纸面上</small></button><button data-prompt="请用通俗的语言解释下面这个概念，并给出生活中的例子："><span></span><strong>学懂一个概念</strong><small>复杂的事，简单说</small></button><button data-prompt="请帮我检查下面的代码，解释问题并给出改进建议："><span></span><strong>一起写点代码</strong><small>从思路到实现</small></button><button id="document-card"><span></span><strong>读懂一份文件</strong><small>上传、提问、提炼重点</small></button></div>
         <div class="welcome-note">可以聊文字，也可以带上一张图片或一份文件。</div>
       </div>
       <div id="messages" aria-live="polite" aria-relevant="additions"></div>
     </section>
     <div class="composer-area"><button id="scroll-bottom" class="scroll-bottom icon-btn" aria-label="回到最新消息" title="回到最新消息" hidden><span data-icon="down"></span></button><div id="notice" role="status" hidden></div>
-      <div class="composer"><div id="attachments"></div><textarea id="input" rows="1" maxlength="30000" aria-label="消息" placeholder="有什么想一起探索的？"></textarea>
+      <div class="composer"><div id="attachments"></div><textarea id="input" rows="2" maxlength="30000" aria-label="消息" placeholder="有什么想一起探索的？"></textarea>
         <div class="composer-tools"><div class="tool-left"><button id="upload" type="button" class="icon-btn" aria-label="添加文件与工具" title="添加文件与工具" popovertarget="add-panel" aria-expanded="false" aria-controls="add-panel"></button><div id="add-panel" class="generation-panel tool-panel" popover="auto" role="group" aria-label="添加文件与工具"><button type="button" id="attach-file"><span data-icon="file"></span>上传文件</button><button type="button" id="research-shortcut" aria-pressed="false"><span data-icon="globe"></span>深度研究<span lang="en">Deep Research</span></button></div><span class="tool-divider"></span>
           <div class="model-control"><select id="model" hidden aria-hidden="true" tabindex="-1"></select><button id="model-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-picker"><span class="status-dot"></span><span id="model-label">选择模型</span><span data-icon="chevron"></span></button>
             <div id="model-picker" class="model-picker" role="dialog" aria-label="选择模型" hidden>
@@ -75,7 +76,7 @@
     <div class="artifact-view"></div>
   </section>
   <input id="file" type="file" accept=".pdf,.txt,.md,.csv,.json,.js,.ts,.py,.html,.htm,.svg,.css,.xml,.yaml,.yml,.log,.jpg,.jpeg,.png,.webp" hidden />
-  <dialog id="login-dialog" aria-labelledby="login-title"><form id="login-form"><button type="button" class="dialog-close icon-btn" aria-label="关闭"><span data-icon="close"></span></button><img class="modal-mark" src="/logo-symbol.png" alt="" width="44" height="44" /><h2 id="login-title">欢迎回到 VEAIX</h2><p>让对话延续，让喜欢的模型随时就绪。</p><label>邮箱<input name="email" type="email" autocomplete="username" required placeholder="你的邮箱" /></label><label>密码<input name="password" type="password" autocomplete="current-password" required placeholder="输入密码" /></label><div id="login-error" role="alert"></div><button class="primary" type="submit">登录</button><small>目前仅向指定账户开放。游客可使用普通对话模型。</small></form></dialog>
+  <dialog id="login-dialog" aria-labelledby="login-title"><form id="login-form"><button type="button" class="dialog-close icon-btn" aria-label="关闭"><span data-icon="close"></span></button><img class="modal-mark" src="/logo-symbol-192.webp" alt="" width="44" height="44" /><h2 id="login-title">欢迎回到 VEAIX</h2><p>让对话延续，让喜欢的模型随时就绪。</p><label>邮箱<input name="email" type="email" autocomplete="username" required placeholder="你的邮箱" /></label><label>密码<input name="password" type="password" autocomplete="current-password" required placeholder="输入密码" /></label><div id="login-error" role="alert"></div><button class="primary" type="submit">登录</button><small>目前仅向指定账户开放。游客可使用普通对话模型。</small></form></dialog>
   <dialog closedby="any" id="account-dialog" aria-labelledby="account-title"><div class="dialog-content">
     <button type="button" class="dialog-close icon-btn" aria-label="关闭"><span data-icon="close"></span></button><h2 id="account-title">账户与设置</h2><p id="user-email"></p>
     <button id="settings-login" class="primary full-width">登录保存对话</button>

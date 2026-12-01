@@ -1,7 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {researchEvidence,researchLimit,advanceResearch,newInvestigation} from "../src/research.mjs";
+import {researchEvidence,researchLimit,advanceResearch,newInvestigation,researchFindings,sourceCards} from "../src/research.mjs";
 import {historyRecord} from "../src/history.mjs";
+import {researchState} from "../src/research-state.mjs";
+import {linkResearchCitations} from "../src/research-citations.mjs";
 import {filesIn,requestedFormat} from "../src/file-format.mjs";
 import {slides} from "../src/office.mjs";
 import {workbookSheets} from "../src/workbook.mjs";
@@ -9,6 +11,38 @@ import {workbookSheets} from "../src/workbook.mjs";
 const origin="https://llm.veaix.com", options=()=>({origin,signal:new AbortController().signal});
 const user=content=>({role:"user",content});
 const seed="https://journal.example.org/papers/one";
+test("Markdown research downloads resolve source cues without relinking code, arrays or authored links",()=>{
+  const sources=[{url:seed},{url:seed+"?second=true"},{url:"javascript:void(0)"}];
+  const protectedLines=[
+    "data[1] = [2]; 数组[1]，资料[9]、资料[3]。",
+    "See [1](https://other.example.org); ![2](https://img.example.org/p.png).",
+    "Use "+String.fromCharCode(96)+"正文[1]"+String.fromCharCode(96)+" inline.",
+    "~~~js\n// 来源[1]\n~~~",
+    "[link][1]\n\n[1]: https://reference.example.org"
+  ];
+  for(const sample of protectedLines)assert.equal(linkResearchCitations(sample,sources),sample);
+  const sample="> Notes: 规范正文[1]；说明文档（[1]/[2]）；出版社站点[2]。";
+  const expected="> Notes: 规范正文[1]("+seed+")；说明文档（[1]("+seed+")/[2]("+sources[1].url+")）；出版社站点[2]("+sources[1].url+")。";
+  assert.equal(linkResearchCitations(sample,sources),expected);
+  assert.equal(linkResearchCitations(expected,sources),expected);
+});
+test("complete research milestones survive planning, progress events and saved history",async()=>{
+  const full="核对原文与资料：".repeat(15)+"Understanding Contrast (Minimum) 的适用范围。";
+  const cursor=newInvestigation(),events=[];
+  const progress=a=>events.push(researchState(a));
+  await advanceResearch({},[user("Study contrast thresholds")],{...options(),progress},cursor,{
+    decide:async()=>({plan:[full],query:"W3C contrast thresholds"})
+  });
+  await advanceResearch({},[user("Study contrast thresholds")],{...options(),progress},cursor,{
+    lookup:async()=>({sources:[]})
+  });
+  assert.deepEqual(cursor.plan,[full]);
+  assert.deepEqual(events.at(-1).plan,[full]);
+  const saved=historyRecord({messages:[{role:"assistant",content:"ok",research:true,researchState:events.at(-1)}]});
+  assert.deepEqual(saved.messages[0].researchState.plan,[full]);
+  const oversized=researchState({stage:"research-plan",plan:["x".repeat(2046)+"😀end"]}).plan[0];
+  assert.equal(oversized,"x".repeat(2046)+"…");
+});
 test("research follows relative citations, keeps their parent, stops on sufficient evidence and excludes uploaded text from search",async()=>{
   const actions=[],calls=[],stages=[],questions=[];
   const result=await researchEvidence({},[user("Prior public subject\n<uploaded_document>attachment secret"),{role:"assistant",content:"private assistant summary"},user("Review the study and its data")],{...options(),progress:e=>stages.push(e.stage)},{
@@ -44,6 +78,26 @@ test("a stopped research turn does not open the next page; unread / failed pages
     decide:async()=>({query:"study",action:"finish"}),lookup:async()=>({sources:[{title:"Study",url:seed}]}),
     read:async()=>({status:404,content:"unavailable"})
   });assert.equal(r.pages,0);assert(!r.sources[0].read);
+});
+test("coverage can read an existing primary source and synthesis distinguishes snippets from inspected passages",async()=>{
+  const cursor=newInvestigation();
+  const primary={id:0,title:"Section B",url:seed+"/section-b"};
+  const wrong={title:"A title from the wrong section",url:seed+"/section-a",description:"Search excerpt",unavailable:true};
+  const read={title:"Overview",url:seed,description:"Actual passages",read:true};
+  Object.assign(cursor,{phase:"decide",pages:1,evidence:[wrong,read],candidates:[primary]});
+  await advanceResearch({},[user("Verify the publication")],options(),cursor,{strict:true,decide:async(_,instruction,payload)=>{
+    const snapshot=JSON.parse(payload);
+    assert.equal(snapshot.evidence.find(s=>s.url===wrong.url).unavailable,true);
+    return instruction.startsWith("Audit coverage")?{readId:primary.id,gap:"Check the primary section"}:{action:"finish"};
+  }});
+  assert.deepEqual(cursor.action,{action:"read",id:0,reason:"Check the primary section"});
+  const [unverified,verified]=researchFindings(cursor).sources;
+  assert.equal(unverified.title,wrong.url);
+  assert.equal(unverified.evidenceType,"search_excerpt");
+  assert.equal(unverified.read,false);
+  assert.equal(verified.evidenceType,"page_passages");
+  assert.equal(verified.title,read.title);
+  assert.equal(sourceCards(cursor.evidence)[0].title,wrong.url);
 });
 test("persisted research retains source relationships, ordinary histories keep their prior cap",()=>{
   const sources=Array.from({length:105},(_,n)=>({url:seed+"?n="+n,title:"S",read:true,via:seed}));
