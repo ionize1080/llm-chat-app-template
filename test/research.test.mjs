@@ -55,6 +55,9 @@ test("export formats preserve slide counts, worksheet names, numbers and ordinar
   const deck=slides(slidesInput);assert.equal(deck.length,2);assert.deepEqual(deck[0].notes,["Preface"]);
   const workbook="# Plan\n\n## Budget\n\n|Item|Value|\n|---|---|\n|Books|1250|\n\n## Budget\n\n|Rate|Share|\n|---|---|\n|A|25%|";
   const sheets=workbookSheets(workbook);assert.deepEqual(sheets.map(s=>s.name),["Budget","Budget (2)"]);assert.equal(sheets[0].rows[1].cells[1][0].text,"1250");
+  const refs=workbookSheets("# 报告\n\n## 证据\n\n[综述](https://docs.example.org/overview)和[原文](https://docs.example.org/study)。");
+  assert.equal(refs[1].name,"引用来源");assert.deepEqual(refs[1].rows.slice(1).map(r=>r.cells[1][0].link),["https://docs.example.org/overview","https://docs.example.org/study"]);
+  assert.equal(sheets[0].tables[0].headers[1],"Value");
   assert.equal(requestedFormat("生成一个Excel表格"),"xlsx");assert.equal(requestedFormat("制作 Markdown 报告"),"md");
   assert.equal(filesIn("# Ordinary answer").length,0);assert.equal(filesIn("# Report",false,"md")[0].format,"md");
 });
