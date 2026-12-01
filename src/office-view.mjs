@@ -80,7 +80,11 @@ export function officeView(view,file) {
         section.append(element);return element;
       }
       place(el("h2",page.title),layout.title).className="slide-title";
-      for(const {block,...box} of layout.items){const cell=el("div");cell.className="slide-item";cell.append(displayBlock(block));place(cell,box);}
+      for(const {block,...box} of layout.items){
+        const cell=el("div");cell.className="slide-item";cell.append(displayBlock(block));
+        if(block.kind==="table"){cell.style.setProperty("--slide-rows",String(block.rows.length));cell.style.setProperty("--slide-cell-padding",(.45*layout.scale)+"cqw");}
+        place(cell,box);
+      }
       place(el("small",number+" / "+total),{x:11.2,y:7.02,w:1.4,h:.24,fontSize:10}).className="slide-page";
       pageHost.replaceChildren(section);
       if(page.notes.length){const notes=el("details");notes.className="slide-notes";notes.append(el("summary","讲者备注"),el("p",page.notes.join("\n")));pageHost.append(notes);}

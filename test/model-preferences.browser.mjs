@@ -592,3 +592,21 @@ test("each PDF page exposes its own citation target and selectable Chinese text"
   assert.equal(await first.count(),0);await view.locator(".pdf-text summary").click();
   await view.locator(".pdf-text p").filter({hasText:"第二份文档"}).waitFor();
 });
+
+test("the PowerPoint preview table measures the same size as the real PPTX drawing frame",async()=>{
+  await visit(page);await login(page);
+  const content="# 阅读实验\n\n## 对照表\n\n| 组别 | 天数 | 结果 |\n|---|---|---|\n| 甲 | 3 | 通过 |\n| 乙 | 5 | 通过 |";
+  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-pptx\n"+content+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await page.locator("#input").fill("生成可编辑的 PPT");await page.locator("#input").press("Enter");
+  const slide=page.locator("#canvas-panel .positioned-slide"),table=slide.locator("table");await table.waitFor();
+  const bounds=await slide.boundingBox(),grid=await table.boundingBox();
+  const dl=page.waitForEvent("download");await page.locator(".canvas-save").click();const f=await dl;
+  const bytes=(await readFile(await f.path())).toString("base64");
+  const [cx,cy]=await page.evaluate(async bytes=>{
+    const zip=await window.JSZip.loadAsync(bytes,{base64:true}),xml=new DOMParser().parseFromString(await zip.file("ppt/slides/slide1.xml").async("string"),"application/xml");
+    const graphic=xml.getElementsByTagNameNS("*","graphicFrame")[0],ext=graphic.getElementsByTagNameNS("*","xfrm")[0].getElementsByTagNameNS("*","ext")[0];
+    return ["cx","cy"].map(k=>Number(ext.getAttribute(k))/914400);
+  },bytes);
+  assert(Math.abs(grid.width/bounds.width*13.33333-cx)<.06,JSON.stringify({grid,bounds,cx,cy}));
+  assert(Math.abs(grid.height/bounds.height*7.5-cy)<.08,JSON.stringify({grid,bounds,cx,cy}));
+});

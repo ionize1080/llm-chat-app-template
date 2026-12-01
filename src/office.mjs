@@ -108,7 +108,7 @@ export async function presentation(content, Library) {
     for (const {block:b,...box} of layout.items) {
       if (b.kind === "table") {
         const rows=b.rows.map((r,i)=>r.map(c=>({text:rich(c),options:{fill:i===0?"28504A":i%2?"F1F5EF":"FFFFFF",color:i===0?"FFFFFF":"253B37",bold:i===0}})));
-        slide.addTable(rows,{...box,colW:box.w/rows[0].length,fontFace:"Microsoft YaHei",margin:.06*scale,border:{type:"solid",pt:.6,color:"CBD6CE"},autoPage:false});
+        slide.addTable(rows,{...box,colW:rows[0].map(()=>box.w/rows[0].length),fontFace:"Microsoft YaHei",margin:.06*scale,border:{type:"solid",pt:.6,color:"CBD6CE"},autoPage:false});
       } else {
         const prefix=b.kind==="list" ? (b.number ? b.number+". " : "• ") : "";
         tx([...(prefix?[{text:prefix}]:[]),...rich(b.runs)],{...box,bold:b.kind==="heading",valign:"top"});
