@@ -1,0 +1,57 @@
+import {chartSpec,chartDocument} from "./inline-chart.mjs";
+import {icon} from "./icons.mjs";
+
+const pending=new WeakMap();
+const make=(tag,cls)=>{const n=document.createElement(tag);if(cls)n.className=cls;return n;};
+function materialize(spec){
+  if(spec.kind==="veaix-chart"){
+    let data;try{data=chartSpec(JSON.parse(spec.text));}catch{}
+    return data?{format:"html",title:data.title,content:chartDocument(data)}:null;
+  }
+  const content=spec.text.trim(),svg=/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(content)&&/<\/svg>\s*$/i.test(content);
+  if(!svg && !/^(?:<!doctype\s+html[\s>]|<(?:html|head|body|main|section|div)[\s>])/i.test(content))return null;
+  const name=content.match(/<title\b[^>]*>([^<]{1,140})<\/title>/i)?.[1] || content.match(/<svg\b[^>]*\baria-label=["']([^"']{1,120})["']/i)?.[1];
+  return {format:svg?"svg":"html",title:name || "交互图形",content};
+}
+window.addEventListener("message",event=>{
+  if(event.origin!=="null")return;
+  const height=event.data?.veaixInlineHeight;
+  if(!Number.isFinite(height) && (event.data!=="veaix-preview-ready" || event.ports.length!==1))return;
+  const frame=[...document.querySelectorAll("iframe.inline-frame")].find(f=>f.contentWindow===event.source);
+  if(!frame)return;
+  if(Number.isFinite(height)){frame.style.height=Math.max(160,Math.min(1400,Math.ceil(height)))+"px";return;}
+  if(!pending.has(frame))return;
+  const doc=pending.get(frame);pending.delete(frame);event.ports[0].postMessage({html:doc,autosize:true});event.ports[0].close();
+});
+export function inlineFigures(body,specs,prefix,{expand,download,generating}){
+  body.querySelectorAll("[data-inline-figure]").forEach(slot=>{
+    const index=Number(slot.dataset.inlineFigure),spec=specs[index];if(!spec)return;
+    if(!spec.complete){slot.className="visual-wait";slot.textContent=generating?"正在生成图形…":"图形代码未完整生成。";return;}
+    const file=materialize(spec);
+    if(!file){const fallback=make("details","visual-source"),title=make("summary"),pre=make("pre");
+      title.textContent="图形格式未识别，查看源内容";pre.textContent=spec.text;fallback.append(title,pre);slot.replaceWith(fallback);return;}
+    const fig=make("figure","inline-visual");fig.dataset.visualKey=prefix+"/"+index;fig.visualSource=spec.text;
+    const frameBox=make("div","inline-frame-box"),bar=make("figcaption"),label=make("strong");label.textContent=file.title;
+    const button=(title,symbol,action)=>{const b=make("button");b.type="button";b.title=title;b.setAttribute("aria-label",title);b.innerHTML=icon(symbol);b.onclick=action;return b;};
+    const mount=()=>{const frame=make("iframe","inline-frame");frame.title=file.title;frame.loading="lazy";frame.referrerPolicy="no-referrer";frame.setAttribute("sandbox","allow-scripts");
+      const doc=file.format==="svg"?'<html><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%}svg{display:block;width:100%;height:100%}</style>'+file.content+'</html>':file.content;
+      pending.set(frame,doc);frame.src="/api/artifact-preview";frameBox.replaceChildren(frame);};
+    fig.activateVisual=mount;
+    bar.append(label,button("重播图形","refresh",mount),button("放大查看图形","external",()=>expand(fig.dataset.visualKey,file)),button("下载图形","download",()=>download(file)));
+    fig.append(bar,frameBox);slot.replaceWith(fig);
+  });
+}
+export function commitMessage(root,node,prior){
+  if(prior){
+    const old=new Map([...prior.querySelectorAll("figure.inline-visual")].map(f=>[f.dataset.visualKey,f]));
+    if(old.size && typeof Element.prototype.moveBefore==="function"){
+      prior.before(node);
+      for(const next of node.querySelectorAll("figure.inline-visual")){
+        const original=old.get(next.dataset.visualKey);
+        if(original && original.visualSource===next.visualSource){next.parentNode.moveBefore(original,next);next.remove();}
+      }
+      prior.remove();
+    }else prior.replaceWith(node);
+  }else root.append(node);
+  for(const figure of node.querySelectorAll("figure.inline-visual"))if(!figure.querySelector("iframe"))figure.activateVisual();
+}

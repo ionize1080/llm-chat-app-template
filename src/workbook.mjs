@@ -19,6 +19,11 @@ export function workbookSheets(source) {
     if(rows.length>1 && headers.every(s=>s && s.length<=255) && new Set(headers.map(s=>s.toLowerCase())).size===headers.length)
       sheet.tables.push({first,last:sheet.rows.length-1,headers});
   }
+  const firstSheet=items.findIndex(b=>b.level===2);
+  if(firstSheet>0){
+    const preamble=items.splice(0,firstSheet).filter(b=>b.level!==1);
+    items.splice(1,0,...preamble);
+  }
   for(const b of items){
     if(b.kind==="break" || b.kind==="rule")continue;
     if(b.level===2){start(b.text);continue;}
@@ -35,7 +40,8 @@ export function workbookSheets(source) {
     for(const r of links)if(!cited.has(r.link))cited.set(r.link,r.text||r.link);
   }
   if([...cited.keys()].some(url=>!reachable.has(url))){
-    start("引用来源");
+    const sources=sheets.find(s=>/来源|引用|sources?|references?/i.test(s.name));
+    if(sources)sheet=sources;else start("引用来源");
     table([[[{text:"引用"}],[{text:"来源网址"}]],...[...cited].map(([url,label])=>[[{text:label}],[{text:url,link:url}]])]);
   }
   if(!sheets.length)start("报告");

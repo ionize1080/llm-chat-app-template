@@ -396,3 +396,20 @@ test("a gateway can return a tool in JSON or explicitly reject tools and fall ba
   await assert.rejects(run(false));
   assert.deepEqual(configured,[true,true,false,true,false]);
 });
+
+test("background reasoning extends first-word patience only up to the account deadline",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout","setInterval"],now:1000});
+  let upstream,signal;
+  mockFetch(t,async(_,init)=>{
+    signal=init.signal;
+    return new Response(new ReadableStream({start(c){upstream=c;signal.addEventListener("abort",()=>c.error(Error("aborted")),{once:true});}}),{headers:{"content-type":"text/event-stream"}});
+  });
+  const response=await runProvider(model("anthropic","claude-fable-5-2"),"fixture",messages,{researchDeadline:701000});
+  const result=response.text();
+  t.mock.timers.tick(390000);
+  upstream.enqueue(new TextEncoder().encode('data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"internal"}}\n\n'));
+  await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(120000);assert.equal(signal.aborted,false);
+  t.mock.timers.tick(190001);assert.equal(signal.aborted,true);
+  const output=await result;assert(output.includes("thinking"));assert(!output.includes("internal"));
+});

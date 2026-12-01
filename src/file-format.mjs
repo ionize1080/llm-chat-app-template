@@ -8,8 +8,8 @@ export function namedSourcePath(info) {
 }
 export function fileInstructions(format) {
   const guide = "\nIn a continuation, start with a complete standalone LaTeX expression if the previous message ended inside one. Close each math delimiter within the same reply. Answer the latest user message. Files and format requests in earlier turns are context only. Use plain text or Markdown for ordinary follow-up questions. Only when the current request asks to create or revise a downloadable file, output a complete fenced block, with its type as the fence language. Use veaix-pptx for a presentation, veaix-docx for a Word document, and html for a self-contained web page. For PPT use Markdown: start with # Deck title and use ## Slide title for each slide, with up to five concise bullet points per slide. For Word use # title, ## section headings, paragraphs and bullet lists. For HTML use a complete standalone HTML document with inline styles. Keep all content inside the fence and close it. Cite search sources using their supplied exact URLs inside the file.";
-  return guide + "\nUse veaix-pdf for PDF, veaix-md for a downloadable Markdown report, and veaix-xlsx for an editable Excel workbook. For Excel use ## sheet names and Markdown tables with column headers, units, numeric values and exact source URLs. Preserve explicit file names using filename= in the fence info. Our renderer converts these Office/PDF fences into real downloadable files; do not supply Python, placeholder links or instructions to save manually. Use a four-backtick outer fence for a file that itself contains fenced Markdown code examples. If the user requests several formats, supply each requested file in its own typed fence. Write the complete revised file for a requested edit. In Word/PDF use native Markdown tables, numbered steps, headings, emphasis, safe hyperlinks and <!-- pagebreak --> on its own line for an explicit page break. In PPT use ## for each requested slide, ### for subheadings on that same slide. Choose short paragraphs, lists or compact comparison tables appropriate to each slide. Put optional speaker notes at the end of a slide as a blockquote beginning 'Notes:' or '讲者备注：'.\nFor a standalone SVG illustration or animation, use a fenced svg document with a viewBox, internal fragment references and self-contained CSS or SMIL animation. For interactive HTML, use inline CSS and JavaScript and embed all assets; network resources are unavailable in the preview." +
-    (formats.includes(format) ? "\nThe user selected "+format+" as the required deliverable for this turn. Produce this file and any additional formats explicitly requested in this turn." : "");
+  return guide + "\nFor an ordinary answer where an interactive graphic helps, put it between the relevant paragraphs at the point of explanation. For a basic line, grouped bar or area chart you MUST use the native veaix-chart JSON renderer, which supplies hover details, a legend and a data table. Never generate HTML, SVG, scripts or libraries for these basic charts. A complete example is a fenced veaix-chart block containing {\"type\":\"line\",\"title\":\"Visits\",\"unit\":\"people\",\"labels\":[\"Mon\",\"Tue\"],\"series\":[{\"name\":\"Visits\",\"values\":[8,12]}]}. Missing values may be null. Use the user\u2019s actual data; clearly mark illustrative data. For an interactive diagram, slider, simulation or animated illustration use a veaix-visual fence with a complete standalone responsive HTML document or root SVG. Use inline CSS/scripts, native controls, accessible labels, and no remote assets. Keep controls usable at 320 CSS pixels, use pointer-events:none on decorative overlays, let content scroll vertically if necessary, and respect reduced motion. For a requested downloadable HTML/SVG use its normal html/svg fence instead. Keep visual fences outside Office document fences." + "\nUse veaix-pdf for PDF, veaix-md for a downloadable Markdown report, and veaix-xlsx for an editable Excel workbook. For Excel use ## sheet names and Markdown tables with column headers, units, numeric values and exact source URLs. Preserve explicit file names using filename= in the fence info. Our renderer converts these Office/PDF fences into real downloadable files; do not supply Python, placeholder links or instructions to save manually. Use a four-backtick outer fence for a file that itself contains fenced Markdown code examples. If the user requests several formats, supply each requested file in its own typed fence. Write the complete revised file for a requested edit. In Word/PDF use native Markdown tables, numbered steps, headings, emphasis, safe hyperlinks and <!-- pagebreak --> on its own line for an explicit page break. In PPT use ## for each requested slide, ### for subheadings on that same slide. Choose short paragraphs, lists or compact comparison tables appropriate to each slide. Put optional speaker notes at the end of a slide as a blockquote beginning 'Notes:' or '讲者备注：'.\nFor a standalone SVG illustration or animation, use a fenced svg document with a viewBox, internal fragment references and self-contained CSS or SMIL animation. For interactive HTML, use inline CSS and JavaScript and embed all assets; network resources are unavailable in the preview." +
+    (formats.includes(format) ? "\nThe fence opening line must itself contain the file type. For Office/PDF/Markdown, put readable Markdown directly inside the fence, including actual newlines. The user selected "+format+" as the required deliverable for this turn. Produce this file and any additional formats explicitly requested in this turn." : "");
 }
 export function requestedFormat(prompt, choice, previous = "") {
   if (formats.includes(choice)) return choice;
@@ -21,11 +21,37 @@ export function requestedFormat(prompt, choice, previous = "") {
       /(?:把|将|请|帮我|^)(?:[^。！？\n]{0,30})(?:改为|改成|修改|重写|增添|加上|删掉|增加一|加入一|新增|换成)|\b(?:revise|update|rewrite|add (?:a |an )?(?:slide|section|table))\b/i.test(text)) return previous;
   return "";
 }
+export function promoteInlineGraphic(content,files,prompt,format){
+  if(format || files.length!==1 || !visualFile(files[0].format) || files[0].draft || !/(?:回答|对话|正文|解释).{0,10}(?:中|内)|图表|趋势图|曲线图|面积图|柱状图|折线图|可视化|流程图|模拟图|interactive (?:chart|diagram|simulation)|(?:inline|in the (?:answer|chat))/i.test(prompt))return content;
+  const f=files[0],marker="~".repeat(Math.max(4,...Array.from(f.content.matchAll(/^~+/gm),m=>m[0].length+1)));
+  return content.slice(0,f.start)+marker+"veaix-visual\n"+f.content+"\n"+marker+content.slice(f.end);
+}
 function markupFormat(content) {
   const root = content.trimStart().replace(/^(?:(?:<\?xml\b[^>]*\?>|<!--[\s\S]*?-->)\s*)+/i,"");
   if (/^(?:<!doctype\s+svg\b[^>]*>\s*)?<svg(?:\s|>)/i.test(root)) return "svg";
   if (/^<(?:!doctype\s+html|html)\b/i.test(root)) return "html";
   return "";
+}
+function reportPayload(raw,format){
+  let content=raw.trim(),filename="";
+  const keepName=path=>{if(typeof path==="string" && path.toLowerCase().endsWith("."+format))filename=namedSourcePath('filename="'+path+'"');};
+  if(content.startsWith("{") && content.endsWith("}")){
+    try{const packet=JSON.parse(content);
+      if(packet && (packet.format===format || typeof packet.filename==="string" && packet.filename.toLowerCase().endsWith("."+format)) && typeof packet.content==="string"){
+        content=packet.content.trim();keepName(packet.filename);
+      }
+    }catch{/* Plain text and incomplete streaming JSON are still displayed as written. */}
+  }
+  const lines=content.split(/\r?\n/),first=lines[0].trim(),opening=first.match(/^(`{3,}|~{3,})(.*)$/),last=lines.at(-1).trim();
+  if(opening && last.length>=opening[1].length && [...last].every(c=>c===opening[1][0]) && lines.length>2){
+    const label=opening[2].trim(),inner=lines.slice(1,-1).join("\n").trim();
+    if(new RegExp("^(?:veaix-)?"+format+"(?:\\s|$)","i").test(label) || /^(?:markdown|md|text)?$/i.test(label) && /^(?:veaix-\w+\b|#\s)/i.test(inner)){
+      content=inner;keepName(namedSourcePath(label));
+    }
+  }
+  const misplaced=content.match(/^veaix-(pptx|docx|pdf|xlsx|md)\b([^\n]*)\r?\n/i);
+  if(misplaced && misplaced[1].toLowerCase()===format){keepName(namedSourcePath(misplaced[2]));content=content.slice(misplaced[0].length).trim();}
+  return {content,filename};
 }
 export function filesIn(text, includeDraft = false, expected = "") {
   const files = [];
@@ -39,7 +65,11 @@ export function filesIn(text, includeDraft = false, expected = "") {
       open.format = markupFormat(raw);
       if (!open.format) return;
     }
-    const content = visualFile(open.format) ? raw : raw.trim();
+    const misplaced=raw.trimStart().match(/^veaix-(pptx|docx|pdf|xlsx|md)\b/);if(!open.format && misplaced && !open.label)open.format=misplaced[1];
+    let content=visualFile(open.format)?raw:raw.trim();
+    if(["pptx","docx","pdf","md","xlsx"].includes(open.format)){
+      const payload=reportPayload(content,open.format);content=payload.content;if(!open.filename)open.filename=payload.filename;
+    }
     if (!open.format && office && /^(?:text|plaintext|markdown|md)?$/.test(open.label) && /^#\s+\S/.test(content)) open.format = expected;
     if (!formats.includes(open.format)) return;
     if (!content) return;
@@ -69,6 +99,7 @@ export function filesIn(text, includeDraft = false, expected = "") {
       add(text.length,text.length,!complete);
     }
   }
+  if(office && !files.length && !hasFence && text.trimStart().startsWith("{") && reportPayload(text,expected).content!==text.trim()){open={format:expected,start:0,body:0};add(text.length,text.length,includeDraft);}
   if (office && !files.length && /^#\s+\S/.test(text.trimStart())) {
     open = {format:expected,start:0,body:0};
     add(text.length,text.length,includeDraft);

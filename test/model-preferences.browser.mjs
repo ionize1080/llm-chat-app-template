@@ -523,3 +523,36 @@ test("public summaries update separately, terminal SSE releases a still-open soc
   await visit(page); await page.locator(".history-row > button").first().click();
   await details.locator("summary").click(); assert.equal(await details.locator("p").textContent(),"正在比较两个方案。");
 });
+
+test("inline chart preserves interaction across stream chunks, expands, replays and downloads an offline copy",async()=>{
+  await visit(page);await login(page);
+  await page.evaluate(()=>{const originFetch=window.fetch;window.fetch=(p,opts)=>p!=="/api/chat"?originFetch(p,opts):Promise.resolve(new Response(new ReadableStream({start(c){window.chunk=o=>c.enqueue(new TextEncoder().encode("data: "+(typeof o==="string"?o:JSON.stringify(o))+"\n\n"));}}),{headers:{"content-type":"text/event-stream"}}));});
+  const json={type:"line",title:"四日趋势",unit:"次",labels:["一","二","三","四"],series:[{name:"甲",values:[-2,0,null,3]},{name:"乙",values:[1,2,3,4]}]};
+  const fence="~~~";await page.locator("#input").fill("解释例子并画出趋势图");await page.locator("#input").press("Enter");await page.waitForFunction(()=>window.chunk);
+  await page.evaluate(str=>window.chunk({response:str}),"文字在图前。\n\n"+fence+"veaix-chart\n"+JSON.stringify(json)+"\n");
+  await page.getByText("正在生成图形…").waitFor();assert.equal(await page.locator(".inline-frame").count(),0);
+  await page.evaluate(s=>window.chunk({response:s}),fence+"\n\n");
+  const fig=page.locator("figure.inline-visual"),chart=fig.frameLocator("iframe").frameLocator("iframe");
+  await chart.getByRole("button",{name:"甲"}).click();await chart.locator("#plot").focus();await page.keyboard.press("End");
+  assert.match(await chart.locator("#value").innerText(),/四.*乙 4/);
+  await page.evaluate(()=>window.chunk({response:"数据之后的说明。"}));await page.getByText("数据之后的说明。").waitFor();
+  assert.equal(await chart.getByRole("button",{name:"甲"}).getAttribute("aria-pressed"),"false");
+  const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/"));
+  await page.evaluate(()=>window.chunk("[DONE]"));await saved;
+  assert.equal(await chart.getByRole("button",{name:"甲"}).getAttribute("aria-pressed"),"false");assert(await page.locator("#canvas-panel").isHidden());
+  await fig.getByRole("button",{name:"放大查看图形"}).click();await page.locator("#canvas-panel").frameLocator("iframe").frameLocator("iframe").getByRole("heading",{name:"四日趋势"}).waitFor();
+  await page.locator(".canvas-close").click();await fig.getByRole("button",{name:"重播图形"}).click();
+  await chart.getByRole("button",{name:"甲"}).waitFor();assert.equal(await chart.getByRole("button",{name:"甲"}).getAttribute("aria-pressed"),"true");
+  const downloaded=page.waitForEvent("download");await fig.getByRole("button",{name:"下载图形"}).click();const file=await downloaded;
+  assert.match(file.suggestedFilename(),/\.html$/);assert.match(await readFile(await file.path(),"utf8"),/四日趋势/);
+});
+test("Word preview uses the exported .docx pages with a live link and scales on a narrow canvas",async()=>{
+  await visit(page);await login(page);
+  const content="# 中文报告\n\n## 第一页\n\n| 产品 | 价格 |\n| --- | ---: |\n| 样本 | 42 |\n\n<!-- pagebreak -->\n\n## 第二页\n\n1. 阅读[公开文档](https://example.org/docs)。";
+  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-docx\n"+content+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await page.locator("#input").fill("生成这个 Word 文档");await page.locator("#input").press("Enter");
+  const view=page.locator("#canvas-panel .office-view"),sheets=view.locator("section.veaix-word");await sheets.first().waitFor({timeout:15000});
+  assert.equal(await sheets.count(),2);assert.match(await sheets.first().innerText(),/价格/);await view.getByRole("button",{name:"下一页"}).click();
+  assert.equal(await sheets.nth(1).getByRole("link").getAttribute("href"),"https://example.org/docs");
+  for(const width of [1280,740,390]){await page.setViewportSize({width,height:790});await page.waitForFunction(()=>{const a=document.querySelector(".word-stage"),p=[...document.querySelectorAll("section.veaix-word")].find(x=>x.offsetWidth);return a&&p&&p.getBoundingClientRect().width<=a.clientWidth+2;});}
+});

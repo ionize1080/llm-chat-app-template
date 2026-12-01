@@ -1,6 +1,7 @@
-import { filesIn, requestedFormat, visualFile } from "./file-format.mjs";
+import { filesIn, requestedFormat, visualFile, promoteInlineGraphic } from "./file-format.mjs";
 import { sseEvents } from "./providers.mjs";
-import { artifactCard, createCanvas } from "./artifacts.mjs";
+import {inlineFigures,commitMessage} from "./inline-visual.mjs";
+import { artifactCard, createCanvas, download } from "./artifacts.mjs";
 import { icon } from "./icons.mjs";
 import { confirmRemoval, initGenerationOptions } from "./controls.mjs";
 import { decorateCode, initCodeActions } from "./code-output.mjs";
@@ -10,7 +11,7 @@ import DOMPurify from "dompurify";
 import { mathConversation, parseMathMarkdown, renderMathHTML } from "./math-markdown.mjs";
 import { MODELS, retiredModels, cleanAnswer, extractText } from "./shared.mjs";
 import { initResearchClient } from "./research-client.mjs";
-import { activeResearch, researchId } from "./research-config.mjs";
+import { activeResearch, researchId, resumableResearch } from "./research-config.mjs";
 import { researchView } from "./research-view.mjs";
 import { publicURL, searchIntent } from "./search.mjs";
 const $ = (s) => document.querySelector(s);
@@ -267,12 +268,12 @@ function render(streaming = false, completed = null, visibleLength) {
   const expandedSources = new Set([...root.querySelectorAll(".sources[open]")].map(el => el.dataset.message));
   const expandedSummaries = new Set([...root.querySelectorAll(".thinking-summary[open]")].map(el => el.dataset.message));
   const expandedResearch = new Set([...root.querySelectorAll(".research-progress[open]")].map(el=>el.dataset.message));
-  if (!streaming) root.replaceChildren();
+  while(root.children.length>messages.length)root.lastElementChild.remove();
   const visibleContent = mathConversation(messages);
   if (visibleLength!==undefined && visibleContent.length) visibleContent[visibleContent.length-1]=visibleContent.at(-1).slice(0,visibleLength);
   for (const [index, m] of messages.entries()) {
-    const prior = streaming && root.children[index];
-    if (prior && index !== messages.length - 1 && prior.renderedContent === visibleContent[index]) continue;
+    const prior = root.children[index];
+    if (streaming && prior && index !== messages.length - 1 && prior.renderedContent === visibleContent[index]) continue;
     const node = document.createElement("article");
     node.renderedContent = visibleContent[index];
     node.className = "message " + m.role;
@@ -323,12 +324,15 @@ function render(streaming = false, completed = null, visibleLength) {
         loading.append(elapsed); body.append(loading); showElapsed(elapsed,m.startedAt);
       }
     } else {
-      const content = cleanAnswer(visibleContent[index]);
+      let content = cleanAnswer(visibleContent[index]);
       const prompt = messages[index-1];
       const expected = m.format || (prompt?.role === "user" ? requestedFormat(promptText(prompt)) : "");
-      const unfinished = m.researchJob && m.researchJob.status!=="completed";
+      const jobStatus = m.researchJob?.status;
+      const unfinished = jobStatus && jobStatus!=="completed";
       const generating = unfinished || busy && index === messages.length-1;
       let files = filesIn(content, generating || !!m.error || !!m.truncated, expected);
+      const inline=promoteInlineGraphic(content,files,prompt?.role==="user"?promptText(prompt):"",expected);
+      if(inline!==content){content=inline;files=[];}
       let prose = content;
       for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
       // Keep an HTML entry point with its companion source files for batch export.
@@ -373,12 +377,14 @@ function render(streaming = false, completed = null, visibleLength) {
           const end=leaf.splitText(leaf.length-count),span=document.createElement("span");span.className="stream-tail";end.replaceWith(span);span.append(end);
         }
       }
+      inlineFigures(body,parsed.visuals,id+"/"+index+"/visual",{generating,expand:(key,file)=>canvas.show(key,file),download:file=>download(file,toast)});
       decorateCode(body,parsed.codeLabels,!(busy && index === messages.length-1) && !m.error && !m.truncated);
       for (const [number,file] of files.entries()) {
         const key = id + "/" + index + "/" + number;
         file.research = m.research;
-        file.stopped = !!(m.error || m.truncated);
-        if (unfinished || visualFile(file.format) && generating) file.draft = true;
+        const halted = resumableResearch(jobStatus);
+        file.stopped = !!(m.error || m.truncated || halted);
+        if (generating && !halted && (unfinished || visualFile(file.format))) file.draft = true;
         body.append(artifactCard(file,toast,()=>canvas.show(key,file)));
         canvas.update(key,file,completed === m && number === 0 && !file.draft && !file.stopped);
       }
@@ -481,7 +487,7 @@ function render(streaming = false, completed = null, visibleLength) {
       }
       node.append(actions);
     }
-    if (prior) prior.replaceWith(node); else root.append(node);
+    commitMessage(root,node,prior);
   }
 }
 async function openConversation(h) {

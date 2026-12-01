@@ -39,6 +39,7 @@
     "@embedpdf/fonts-sc": "1.0.0",
     "agents": "0.34.1",
     "docx": "9.16.2",
+    "docx-preview": "0.4.1",
     "dompurify": "3.5.0",
     "katex": "0.19.1",
     "marked": "^17.0.6",

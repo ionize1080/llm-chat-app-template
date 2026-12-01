@@ -355,7 +355,7 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
   const readSummary = summaryReader(summaryType), filterAnswer = answerStream();
   const readLookup = lookupEnabled ? lookupStreamReader(type) : null;
   let requested = false;
-  const firstTextDeadline = scope.firstTextDeadline ?? Date.now() + 480000;
+  let firstTextDeadline = scope.firstTextDeadline ?? Date.now() + 480000;
   // Long reasoning turns can send only transport heartbeats before the first
   // visible word. Keep a bounded first-text deadline even if pings continue.
   const touch = () => scope.touch(anyText ? 120000 : Math.max(1,firstTextDeadline-Date.now()));
@@ -401,7 +401,11 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
           const raw = parsedText(data, type, true);
           const text = filterAnswer(raw);
           const summary = readSummary(data);
-          const nextStage = thinkingEvent(data) || summary ? "thinking" : stage === "waiting" ? "model" : stage;
+          const reasoning = !!summary || thinkingEvent(data);
+          const nextStage = reasoning ? "thinking" : stage === "waiting" ? "model" : stage;
+          if(!anyText && scope.researchDeadline && reasoning){
+            firstTextDeadline=Math.min(scope.researchDeadline,Date.now()+480000);touch();
+          }
           if (text) {
             if (!anyText) { anyText=true;clearInterval(heartbeat); }
             touch();
@@ -438,7 +442,7 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
 export function workersStream(body, signal, allowLookup) {
   return normalizedStream(body,"workers",requestScope(signal,480000),allowLookup);
 }
-export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity, allowLookup = false } = {}) {
+export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity, allowLookup = false, researchDeadline } = {}) {
   providerInfo(model.provider);
   if (typeof key !== "string" || !key) throw issue("请先配置此服务商的 API Key。", 400);
   if (typeof model.sourceModel !== "string" || /[\x00-\x1f?#\\]/.test(model.sourceModel) || model.sourceModel.includes("..")) throw issue("模型标识无效。", 400);
@@ -455,7 +459,8 @@ export async function runProvider(model, key, messages, { stream = true, signal,
   applyEffort(body, model, effort, type);
   let summaryType = stream ? requestSummary(body,model,type) : "";
   const scope = requestScope(signal,480000);
-  scope.firstTextDeadline = Date.now() + 480000;
+  scope.researchDeadline=researchDeadline;
+  scope.firstTextDeadline=Math.min(researchDeadline??Infinity,Date.now()+480000);
   scope.model = model.customEndpoint ? "custom" : model.sourceModel;
   scope.cap = body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens ?? null;
   try {

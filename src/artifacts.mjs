@@ -14,7 +14,7 @@ export function office() {
 }
 const el=(tag,text)=>{const n=document.createElement(tag);if (text!==undefined) n.textContent=text;return n;};
 function button(label,action) { const b=el("button",label); b.type="button"; b.onclick=action; return b; }
-async function download(file,notify) {
+export async function download(file,notify) {
   try {
     let blob;
     if (visualFile(file.format)) blob=new Blob([file.content],{type:file.format === "svg" ? "image/svg+xml;charset=utf-8" : "text/html;charset=utf-8"});

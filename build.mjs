@@ -13,6 +13,8 @@ await build({
   }}],
 });
 await build({entryPoints:["src/word-export.mjs"],bundle:true,format:"esm",outfile:"public/vendor/word-export.mjs",minify:true});
+await build({entryPoints:["node_modules/docx-preview/dist/docx-preview.mjs"],bundle:true,format:"esm",outfile:"public/vendor/word-preview.mjs",minify:true});
+await fs.copyFile("node_modules/docx-preview/LICENSE","public/vendor/LICENSE-docx-preview.txt");
 await fs.copyFile("node_modules/pdfmake/build/pdfmake.min.js","public/vendor/pdfmake.min.js");
 for (const weight of ["Regular","Bold"]) await fs.copyFile("node_modules/@embedpdf/fonts-sc/fonts/NotoSansHans-"+weight+".otf","public/vendor/pdf-"+weight+".otf");
 await fs.copyFile("node_modules/@embedpdf/fonts-sc/LICENSE","public/vendor/OFL-NotoSansHans.txt");

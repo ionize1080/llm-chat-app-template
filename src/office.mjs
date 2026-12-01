@@ -82,29 +82,37 @@ export function slides(content) {
   if(pages.length && intro.length) pages[0].notes.unshift(...intro);
   return pages;
 }
+export function slideGeometry(page,index){
+  const cover=index===0 && !page.items.length;
+  const scale=Math.min(1,4.82/(page.items.reduce((sum,b)=>sum+slideItemHeight(b),0)||1));
+  let y=1.97;
+  const items=page.items.map(block=>{
+    const table=block.kind==="table",height=slideItemHeight(block)*scale;
+    const box={block,x:table ? .72 : .76,y,w:table?11.87:11.78,h:table?Math.min(height-.1,4.72):height-.1,
+      fontSize:table?Math.max(10,15*scale):(block.kind==="heading"?23:20)*scale};
+    y+=height;return box;
+  });
+  return {cover,scale,title:{x:.72,y:cover?2.5:.82,w:11.87,h:cover?2:1,fontSize:cover?42:32},items};
+}
 export async function presentation(content, Library) {
   const doc = new Library(), pages = slides(content);
   doc.layout="LAYOUT_WIDE"; doc.author="VEAIX"; doc.title=blocks(content)[0]?.text || "演示文稿";
   doc.theme={headFontFace:"Microsoft YaHei",bodyFontFace:"Microsoft YaHei",lang:"zh-CN"};
   for (const [index,page] of pages.entries()) {
-    const slide=doc.addSlide(), cover=index===0 && !page.items.length;
+    const slide=doc.addSlide(), layout=slideGeometry(page,index),{cover,scale}=layout;
     slide.background={color:cover?"263E3A":"FFFCF7"};
     const tx=(text,opts)=>slide.addText(text,{fontFace:"Microsoft YaHei",margin:0,fit:"shrink",color:"263E3A",...opts});
     const rich=rs=>rs.map(r=>({text:r.text,options:{bold:r.bold,italic:r.italic,...(r.link?{hyperlink:{url:r.link}}:{})}}));
     slide.addShape(doc.ShapeType.rect,{x:.72,y:.63,w:.68,h:.065,line:{transparency:100},fill:{color:cover?"E6A877":"AB4D36"}});
-    tx(page.title,{x:.72,y:cover?2.5:.82,w:11.87,h:cover?2:1,fontSize:cover?42:32,bold:true,color:cover?"FFFFFF":"263E3A"});
-    const scale=Math.min(1,4.82/(page.items.reduce((sum,b)=>sum+slideItemHeight(b),0)||1));
-    let y=1.97;
-    for (const b of page.items) {
-      const h=slideItemHeight(b)*scale;
+    tx(page.title,{...layout.title,bold:true,color:cover?"FFFFFF":"263E3A"});
+    for (const {block:b,...box} of layout.items) {
       if (b.kind === "table") {
         const rows=b.rows.map((r,i)=>r.map(c=>({text:rich(c),options:{fill:i===0?"28504A":i%2?"F1F5EF":"FFFFFF",color:i===0?"FFFFFF":"253B37",bold:i===0}})));
-        slide.addTable(rows,{x:.72,y,w:11.87,h:Math.min(h-.1,4.72),colW:11.87/rows[0].length,fontFace:"Microsoft YaHei",fontSize:Math.max(10,15*scale),margin:.06*scale,border:{type:"solid",pt:.6,color:"CBD6CE"},autoPage:false});
+        slide.addTable(rows,{...box,colW:box.w/rows[0].length,fontFace:"Microsoft YaHei",margin:.06*scale,border:{type:"solid",pt:.6,color:"CBD6CE"},autoPage:false});
       } else {
         const prefix=b.kind==="list" ? (b.number ? b.number+". " : "• ") : "";
-        tx([...(prefix?[{text:prefix}]:[]),...rich(b.runs)],{x:.76,y,w:11.78,h:h-.1,fontSize:(b.kind==="heading"?23:20)*scale,bold:b.kind==="heading",valign:"top"});
+        tx([...(prefix?[{text:prefix}]:[]),...rich(b.runs)],{...box,bold:b.kind==="heading",valign:"top"});
       }
-      y+=h;
     }
     tx((index+1)+" / "+pages.length,{x:11.2,y:7.02,w:1.4,h:.24,fontSize:10,align:"right",color:cover?"E8EDE6":"66756C"});
     if (page.notes.length) slide.addNotes(page.notes);

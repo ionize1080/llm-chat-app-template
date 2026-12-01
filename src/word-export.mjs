@@ -29,7 +29,7 @@ export function buildWord(blocks) {
       num={reference,level:0};
     }
     children.push(new Paragraph({children:inline(b.runs),heading:b.level?heading[b.level-1]:undefined,
-      numbering:num,pageBreakBefore,keepNext:!!b.level,spacing:{before:b.level?180:0,after:b.level?120:100,line:300},
+      numbering:num,pageBreakBefore,keepNext:!!b.level,spacing:{before:b.level?180:0,after:b.level?120:100,...(b.level?{}:{line:300})},
       ...(b.kind==="quote"?{indent:{left:360},border:{left:{color:"54796D",style:"single",size:12,space:10}}}:{})}));
     pageBreakBefore=false;
   }

@@ -37,13 +37,13 @@ async function writeReport(env,row,input,cursor,signal,services,writeDraft){
   const draft=()=>mergeDraft(row.answer,part);
   const flush=async()=>{if(changed){await writeDraft(draft(),summary);lastWrite=Date.now();changed=false;}};
   try{
-    const response=await services.answer(env,input,evidence.sources,guide,row.answer,signal);
+    const response=await services.answer(env,input,evidence.sources,guide,row.answer,signal,row.deadline,row.owner);
     for await(const packet of sseEvents(response.body)){
       signal.throwIfAborted();
       if(packet==="[DONE]"){ended=true;break;}
       const data=JSON.parse(packet);if(data.error || data.errors?.length)throw Object.assign(new Error(typeof data.error==="string"?data.error:"模型生成中断。"),{status:502});
       const delta=extractText(data);if(delta){part+=delta;changed=true;}
-      if(data.summary){summary=(summary+data.summary).slice(0,12000);changed=true;}
+      if(data.summary && summary.length<12000){summary=(summary+data.summary).slice(0,12000);changed=true;}
       if(data.truncated || data.choices?.[0]?.finish_reason==="length")cut=true;
       if(Date.now()-lastWrite>=2500)await flush();
     }
@@ -118,8 +118,9 @@ export async function researchUnit(env,id,generation,index,services,executor="cl
 export async function runResearchWorkflow(env,event,step,services){
   const {id,generation}=event.payload;
   try{
+    const minutes=await step.do("read-runtime-limit",async()=>{const row=await env.DB.prepare("SELECT minutes FROM research_jobs WHERE id=? AND generation=?").bind(id,generation).first();return row?.minutes||60;});
     for(let i=0;;i++){
-      const more=await step.do("research-"+i,{retries:{limit:2,delay:"5 seconds",backoff:"exponential"},timeout:"15 minutes"},()=>researchUnit(env,id,generation,i,services));
+      const more=await step.do("research-"+i,{retries:{limit:2,delay:"5 seconds",backoff:"exponential"},timeout:minutes+" minutes"},()=>researchUnit(env,id,generation,i,services));
       if(!more)return;
     }
   }catch{

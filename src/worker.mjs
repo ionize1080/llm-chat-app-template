@@ -263,9 +263,9 @@ async function selectModel(env,id,owner,signal){
 }
 export const researchServices={
   moderate,failure:publicFailure,
-  async answer(env,input,sources,guide,draft,signal){
-    const {model,remote}=await selectModel(env,input.model,EMAIL,signal);
-    return modelAnswer({signal},env,input,model,remote,input.messages,input.cn,sources,guide,draft);
+  async answer(env,input,sources,guide,draft,signal,deadline,owner){
+    const {model,remote}=await selectModel(env,input.model,owner,signal);
+    return modelAnswer({signal},env,input,model,remote,input.messages,input.cn,sources,guide,draft,false,deadline);
   }
 };
 async function startResearch(request,env,b,legacy=false){
@@ -376,7 +376,7 @@ async function chat(request, env, ip, user) {
   return new Response(readable,{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
 }
 
-async function modelAnswer(request, env, b, model, remote, messages, cn, sources, guide, draft, allowLookup = false) {
+async function modelAnswer(request, env, b, model, remote, messages, cn, sources, guide, draft, allowLookup = false, researchDeadline) {
   request.signal.throwIfAborted();
   const affinity = typeof b.conversationId === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(b.conversationId) ? b.conversationId : undefined;
   const options = {
@@ -390,7 +390,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   if (!remote && allowLookup) input.tools = lookupTools("compatible");
   if (cn) {
     const result = remote ? await runProvider(
-      model, remote.key, input.messages, {stream:false, signal:request.signal, effort:b.effort, affinity, allowLookup}
+      model, remote.key, input.messages, {stream:false, signal:request.signal, effort:b.effort, affinity, allowLookup,researchDeadline}
     ) : await env.AI.run(model.id, input, options);
     const answer = cleanAnswer(extractText(result));
     const lookup = allowLookup && (remote ? result.lookup : lookupFromMessage(result,"compatible"));
@@ -401,7 +401,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   }
   const stream = remote ? await runProvider(
     model, remote.key, input.messages,
-    { stream: true, signal: request.signal, effort: b.effort, affinity, allowLookup },
+    { stream: true, signal: request.signal, effort: b.effort, affinity, allowLookup,researchDeadline },
   ) : await env.AI.run(model.id, input, options);
   const body = stream instanceof Response ? stream.body : stream;
   if (body instanceof ReadableStream) {

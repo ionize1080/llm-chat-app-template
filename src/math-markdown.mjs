@@ -92,7 +92,7 @@ function protectTablePipes(source) {
  */
 export function parseMathMarkdown(source) {
   const protectedText = protectTablePipes(String(source));
-  const math = [], codeLabels = [];
+  const math = [], codeLabels = [], visuals=[];
   let tail = null;
   const renderer = token => {
     if (token.pending) {
@@ -106,6 +106,13 @@ export function parseMathMarkdown(source) {
   };
   const markdown = new Marked({gfm:true});
   markdown.use({renderer:{code(token) {
+    const kind=(token.lang||"").trim().split(/\s+/)[0].toLowerCase();
+    if(["veaix-chart","veaix-visual"].includes(kind) && visuals.length<8 && token.text.length<160000){
+      const raw=token.raw.trimEnd(),first=raw.match(/^ {0,3}([`~]{3,})/),last=raw.slice(raw.lastIndexOf("\n")+1).trim();
+      const complete=!!first && last.length>=first[1].length && [...last].every(c=>c===first[1][0]);
+      const index=visuals.push({kind,text:token.text.replaceAll(protectedText.marker,"|"),complete})-1;
+      return '<div data-inline-figure="'+index+'"></div>\n';
+    }
     const index = codeLabels.push(token.lang || "") - 1;
     const lang = (token.lang || "").split(/\s+/)[0];
     return `<pre data-code-index="${index}"><code${lang ? ' class="language-' + htmlEscape(lang) + '"' : ""}>${htmlEscape(token.text.replace(/\n$/,""))}\n</code></pre>\n`;
@@ -115,7 +122,7 @@ export function parseMathMarkdown(source) {
     {name:"veaixMathInline",level:"inline",start(src) { const match = /\$|\\[([]/.exec(src); return match?.index; },
       tokenizer(src) {if (!this.lexer.state.inRawBlock) return mathToken(src,false);},renderer},
   ]});
-  return {html:markdown.parse(protectedText.source).replaceAll(protectedText.marker,"|"),math,tail,codeLabels};
+  return {html:markdown.parse(protectedText.source).replaceAll(protectedText.marker,"|"),math,tail,codeLabels,visuals};
 }
 
 // Join only the render view. Copies, exports, history and API messages retain
