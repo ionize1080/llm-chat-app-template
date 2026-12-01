@@ -86,6 +86,7 @@ async function account(tab) {
 }
 async function login(tab) {
   await account(tab);
+  await tab.locator("#settings-login").click();
   await tab.locator("[name=email]").fill(EMAIL);
   await tab.locator("[name=password]").fill(password);
   const result = responseFor(tab,"/api/login");
@@ -322,7 +323,7 @@ test("history scrolls by wheel and keyboard without consuming space for a scroll
 });
 
 test("gateway directory filtering, bulk selection and manual IDs survive save and reopen",async()=>{
-  await visit(page);await login(page);await page.locator("#keys-open").click();await page.locator("#custom-open").click();
+  await visit(page);await login(page);await account(page);await page.locator("#keys-open").click();await page.locator("#custom-open").click();
   const form=page.locator("#connection-form");
   await form.locator("[name=name]").fill("Example gateway");
   await form.locator("[name=endpoint]").fill("https://gateway.example/v1");
@@ -405,4 +406,85 @@ test("one HTML file keeps its filename and raw content, and multi-page HTML expo
     const zip=await window.JSZip.loadAsync(data,{base64:true});
     return Promise.all(["src/Home.html","pages/FAQ.htm"].map(path=>zip.file(path).async("string")));
   },encoded),[home,faq]);
+});
+
+test("a completed animation runs in isolation, switches to exact source, replays and expands",async()=>{
+  await visit(page); await login(page);
+  const movie = '<!doctype html><title>夜骑</title><svg viewBox="0 0 80 60"><defs><circle id="wheel" r="8"/></defs><use href="#wheel"/></svg><script>let n=0;function frame(){document.querySelector("use").setAttribute("x",String(++n));requestAnimationFrame(frame)}frame()</script>';
+  const fence = String.fromCharCode(96).repeat(3);
+  await page.route("**/api/chat", route => route.fulfill({contentType:"text/event-stream",
+    body:"data: "+JSON.stringify({response:fence+"html\n"+movie+"\n"+fence})+"\n\ndata: [DONE]\n\n"}));
+  const shell = page.waitForResponse(r=>new URL(r.url()).pathname === "/api/artifact-preview");
+  await page.locator("#input").fill("制作一个动画"); await page.locator("#input").press("Enter");
+  const policy = (await shell).headers()["content-security-policy"];
+  for (const rule of ["sandbox allow-scripts","connect-src 'none'","frame-src 'none'","form-action 'none'","base-uri 'none'","frame-ancestors 'self'"]) assert(policy.includes(rule));
+  const panel = page.locator("#canvas-panel"), outer = panel.locator("iframe");
+  const inner = outer.contentFrame().locator("iframe"), wheel = inner.contentFrame().locator("use");
+  await wheel.waitFor({state:"attached"});
+  assert.equal(await outer.getAttribute("sandbox"),"allow-scripts"); assert.equal(await inner.getAttribute("sandbox"),"allow-scripts");
+  assert.equal(await wheel.evaluate(el=>el.ownerDocument.defaultView.origin),"null");
+  assert.equal(await wheel.getAttribute("href"),"#wheel");
+  const motion = () => wheel.evaluate(el=>new Promise(resolve=>{const x=el.getAttribute("x");requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(x!==el.getAttribute("x"))));}));
+  assert(await motion());
+  await panel.getByRole("button",{name:"源码",exact:true}).click();
+  assert.equal(await panel.locator("pre code").textContent(),movie+"\n"); assert.equal(await outer.count(),0);
+  await panel.getByRole("button",{name:"预览",exact:true}).click(); await wheel.waitFor({state:"attached"});
+  const restarted = page.waitForResponse(r=>new URL(r.url()).pathname === "/api/artifact-preview");
+  await panel.getByRole("button",{name:"重播"}).click(); await restarted; assert(await motion());
+  await panel.getByRole("button",{name:"放大画布"}).click();
+  assert.equal(Math.round((await panel.boundingBox()).width),page.viewportSize().width);
+  await page.keyboard.press("Escape"); assert.equal(await panel.getByRole("button",{name:"放大画布"}).getAttribute("aria-pressed"),"false");
+  await page.keyboard.press("Escape"); assert(await panel.isHidden());
+});
+
+test("research launches from the add menu, saves the source trail and offers all report formats on reload",async()=>{
+  await visit(page);await login(page);
+  const parent="https://publisher.example.org/overview",child="https://publisher.example.org/primary";
+  const sources=[{url:parent,title:"概览",read:true},{url:child,title:"原始记录",via:parent,read:true}];
+  let payload;
+  const answer="# 研究报告\n\n## 发现\n\n见[原始记录]("+child+")。";
+  await page.route("**/api/chat",route=>{
+    payload=route.request().postDataJSON();
+    const activity={plan:["检索","阅读原文"],searches:1,pages:2,count:2,sources};
+    const events=[{activity:{...activity,stage:"research-search",detail:"公共资料"}},{activity:{...activity,stage:"research-read",detail:"publisher.example.org"}},{activity:{...activity,stage:"research-synthesis"}},{response:answer,sources}];
+    return route.fulfill({contentType:"text/event-stream",body:events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")+"data: [DONE]\n\n"});
+  });
+  await page.locator("#upload").click();await page.locator("#research-shortcut").click();
+  assert.equal(await page.locator("#research-mode").inputValue(),"deep");assert(await page.locator("#web-search").innerText().then(t=>t.includes("深度研究")));
+  const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/") && !r.request().postDataJSON().messages.at(-1).error);
+  await page.locator("#input").fill("研究一个问题");await page.locator("#input").press("Enter");
+  assert.equal((await saved).status(),200);assert.equal(payload.research,true);assert.equal(payload.format,"md");
+  await visit(page);await page.locator(".history-row>button").first().click();
+  const progress=page.locator(".research-progress");await progress.locator("summary").click();assert.match(await progress.innerText(),/1 次检索 · 2 页已读/);
+  await page.locator(".sources summary").click();assert.equal(await page.locator(".source-parent").getAttribute("href"),parent);
+  const card=page.locator(".artifact-card");assert.deepEqual(await card.locator("select option").evaluateAll(xs=>xs.map(x=>x.value)),["","docx","pdf","pptx","xlsx"]);
+  const file=page.waitForEvent("download");await card.getByRole("button",{name:"下载",exact:true}).click();
+  assert.equal(await readFile(await (await file).path(),"utf8"),answer);
+  await card.getByRole("button",{name:"预览",exact:true}).click();assert(await page.locator(".preview-document").isVisible());
+});
+
+test("public summaries update separately, terminal SSE releases a still-open socket and plain answers stay inline",async()=>{
+  await visit(page); await login(page);
+  await page.evaluate(()=>{
+    const original=window.fetch;
+    window.fetch=(path,init)=>{
+      if (path!=="/api/chat") return original(path,init);
+      return Promise.resolve(new Response(new ReadableStream({start(c){
+        window.sendFixture = data=>c.enqueue(new TextEncoder().encode("data: "+(typeof data==="string"?data:JSON.stringify(data))+"\n\n"));
+      },cancel(){window.fixtureClosed=true;}}),{headers:{"content-type":"text/event-stream"}}));
+    };
+  });
+  await page.locator("#input").fill("普通问题"); await page.locator("#input").press("Enter");
+  await page.waitForFunction(()=>window.sendFixture);
+  await page.evaluate(()=>window.sendFixture({activity:{stage:"thinking"}}));
+  await page.getByText("模型正在思考…",{exact:false}).waitFor();
+  await page.evaluate(()=>window.sendFixture({summary:"正在比较两个方案。"}));
+  const details=page.locator(".thinking-summary"); await details.locator("summary").click(); assert(await details.locator("p").isVisible());
+  const saved=page.waitForResponse(r=>r.request().method()==="PUT" && new URL(r.url()).pathname.startsWith("/api/history/"));
+  await page.evaluate(()=>{window.sendFixture({response:"正文。"});window.sendFixture("[DONE]");});
+  assert.equal((await saved).status(),200); assert(await page.evaluate(()=>window.fixtureClosed));
+  assert(await details.locator("p").isVisible()); assert.equal(await page.getByRole("button",{name:"在画布中查看"}).count(),0);
+  assert(await page.locator("#canvas-panel").isHidden());
+  await visit(page); await page.locator(".history-row > button").first().click();
+  await details.locator("summary").click(); assert.equal(await details.locator("p").textContent(),"正在比较两个方案。");
 });

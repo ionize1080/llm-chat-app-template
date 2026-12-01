@@ -1,6 +1,6 @@
-export function initGenerationOptions() {
-  const trigger = document.querySelector("#generation-options");
-  const panel = document.querySelector("#generation-panel");
+export function initGenerationOptions(triggerSelector="#generation-options", panelSelector="#generation-panel") {
+  const trigger = document.querySelector(triggerSelector);
+  const panel = document.querySelector(panelSelector);
   const native = typeof panel.hidePopover === "function";
   const viewport = window.visualViewport;
   const gap = 6, edge = 12;

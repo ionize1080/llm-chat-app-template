@@ -17,6 +17,7 @@ test("paid custom chat, image, gateway discovery and management stop before upst
     ["/api/connections","GET",null,401],["/api/connections","PUT",{},401],["/api/connections","DELETE",{},401],
     ["/api/connections/discover","POST",{},401],["/api/image","POST",{prompt:"test"},403],
     ["/api/chat","POST",{model:"custom:example:model",messages:[{role:"user",content:"test"}]},403],
+    ["/api/chat","POST",{research:true,messages:[{role:"user",content:"test"}]},403],
     ["/api/chat","POST",{search:true,searchEngine:"exa",messages:[{role:"user",content:"test"}]},403],
   ]) assert.equal((await worker.fetch(request(path,method,body),env)).status,expected);
 });

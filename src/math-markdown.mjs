@@ -42,7 +42,7 @@ function mathToken(source, block = false) {
   const raw = source.slice(0, indent + closing + right.length);
   const tex = text.slice(left.length, closing);
   if (!tex.trim()) return;
-  return {type:block ? "veaixMathBlock" : "veaixMathInline", raw, text:tex.trim(), display};
+  return {type:block ? "veaixMathBlock" : "veaixMathInline", raw, text:tex.trim(), display, left, right};
 }
 
 function protectTablePipes(source) {
@@ -131,6 +131,16 @@ export function mathConversation(messages) {
     if ((!/(\$\$|\\\]|\\\))/.test(head) && !startsProse) || !previous) continue;
     const tail=parseMathMarkdown(previous).tail;
     if (!tail) continue;
+    // The next reply sometimes restarts the same expression in full. Use that
+    // exact, closed expression in the prior view only when its prefix matches.
+    if (current.startsWith(tail.raw.trimStart())) {
+      const restart = mathToken(current,true);
+      if (restart && !restart.pending && restart.left === tail.left) {
+        views[i-2] = previous.slice(0,-tail.raw.length) + restart.raw;
+        views[i] = current.slice(restart.raw.length).trimStart() || current;
+        continue;
+      }
+    }
     let end=head.indexOf(tail.right);
     while (end>=0 && escapedAt(head,end)) end=head.indexOf(tail.right,end+tail.right.length);
     if (end<0 && startsProse) {

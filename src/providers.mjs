@@ -1,4 +1,6 @@
 import { applyEffort } from "./effort.mjs";
+import { answerStream, cleanAnswer, extractText } from "./shared.mjs";
+import { requestSummary, removeSummaryRequest, summaryReader, thinkingEvent } from "./reasoning.mjs";
 import { lookupTools, lookupFromMessage, lookupStreamReader } from "./search-tool.mjs";
 // Custom endpoint and key are resolved together from the authenticated connection.
 export const PROVIDERS = Object.freeze([
@@ -14,7 +16,7 @@ export const PROVIDERS = Object.freeze([
 ]);
 const registry = new Map(PROVIDERS.map((p) => [p.id, p]));
 const encoder = new TextEncoder();
-const issue = (message, status = 502) => Object.assign(new Error(message), { status });
+const issue = (message, status = 502) => Object.assign(new Error(message), { status, publicMessage:true });
 function providerInfo(id) {
   const p = registry.get(id);
   if (!p) throw issue("不支持的模型服务商。", 400);
@@ -60,12 +62,14 @@ async function fetchSafe(url, options, inspectRejection) {
   try { response = await fetch(url, { ...options, redirect: "manual" }); }
   catch { throw issue(options.signal?.aborted ? "服务商请求已取消或超时，请重试。" : "无法连接服务商，请稍后重试。", 503); }
   if (!response.ok) {
-    if (inspectRejection && [400,402,404,422].includes(response.status)) {
+    if (inspectRejection && [400,402,403,404,422].includes(response.status)) {
       // Retry only explicit capability rejections or a router's numeric budget.
       // Upstream error text is never logged or forwarded to the client.
       let message = "";
       try { message = (await boundedJSON(response, 48000)).error?.message || ""; } catch {}
       const error = upstreamError(response.status);
+      error.summaryUnsupported = [400,403,422].includes(response.status) &&
+        /summar(?:y|ies|ized)|thinking(?:\.display|config|\.type)|include.?thoughts|adaptive thinking/i.test(String(message));
       error.toolsUnsupported = [400,404,422].includes(response.status) &&
         /(?:tools?|function[-_ ]?calling).{0,75}(?:not supported|unsupported|not available|not allowed|not permitted|unknown parameter)|(?:does not support|unsupported|no endpoints? found that support|unknown (?:parameter|field))[^.\n]{0,65}\b(?:tools?|function[-_ ]?calling)\b/i.test(String(message));
       const affordable = String(message).match(/can only afford\s+([\d,]+)/i);
@@ -276,7 +280,14 @@ function payloadFor(model, messages, stream) {
   return { endpoint: `${info.endpoint}/chat/completions`, type: "compatible", body };
 }
 function parsedText(data, type, streaming) {
-  if (data.error || data.type === "error" || data.type === "response.failed") throw issue("服务商返回错误，回答未完成。请检查余额与模型权限后重试。", 502);
+  if (data.error || data.errors?.length || data.type === "error" || data.type === "response.failed") {
+    const code=String(data.error?.type || data.error?.code || data.response?.error?.code || "");
+    if(/overload|capacity|server_error/i.test(code))throw issue("服务商当前繁忙，回答未完成，可重试或切换模型。",503);
+    if(/rate_limit|quota|insufficient_quota/i.test(code))throw upstreamError(429);
+    if(/billing|payment/i.test(code))throw upstreamError(402);
+    throw issue("服务商在生成过程中返回错误，已保留收到的内容，可重新生成。",502);
+  }
+  if (type === "workers") return extractText(data);
   if (type === "responses") {
     if (streaming) return data.type === "response.output_text.delta" || data.type === "response.refusal.delta" ? data.delta || "" : "";
     return data.output_text || (data.output || []).filter((p) => p.type === "message").map((p) => (p.content || []).map((c) => c.type === "refusal" ? c.refusal || "" : c.type === "output_text" ? c.text || "" : "").join("")).join("");
@@ -338,22 +349,27 @@ function logPromptUsage(data,scope,type) {
   scope.usageLogged=true;
   console.info({event:"prompt_cache_usage",protocol:type,model:scope.model,inputTokens:input,cachedTokens:cached});
 }
-function normalizedStream(body, type, scope, lookupEnabled) {
+function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
   let upstreamReader, heartbeat, finished = false, anyText = false, terminal = false, limited = false, lastProgress = 0;
+  let stage = "waiting";
+  const readSummary = summaryReader(summaryType), filterAnswer = answerStream();
   const readLookup = lookupEnabled ? lookupStreamReader(type) : null;
   let requested = false;
-  const started = Date.now(), firstTextDeadline = started + 480000;
+  const firstTextDeadline = scope.firstTextDeadline ?? Date.now() + 480000;
   // Long reasoning turns can send only transport heartbeats before the first
   // visible word. Keep a bounded first-text deadline even if pings continue.
   const touch = () => scope.touch(anyText ? 120000 : Math.max(1,firstTextDeadline-Date.now()));
-  const iterator = sseEvents(body, reader => { upstreamReader = reader; }, touch)[Symbol.asyncIterator]();
+  const iterator = sseEvents(body, reader => { upstreamReader = reader; })[Symbol.asyncIterator]();
+  const cancelRead = () => { upstreamReader?.cancel().catch(()=>{}); };
+  scope.signal.addEventListener("abort",cancelRead,{once:true});
+  const cleanup = () => { clearInterval(heartbeat); scope.signal.removeEventListener("abort",cancelRead); scope.cleanup(); };
   touch();
   const packet = (v) => encoder.encode(`data: ${JSON.stringify(v)}\n\n`);
   return new ReadableStream({
     start(controller) {
       heartbeat=setInterval(()=>{
         if (!finished && !anyText && controller.desiredSize > 0 && Date.now()-lastProgress >= 12000) {
-          lastProgress=Date.now(); controller.enqueue(packet({activity:{stage:"waiting"}}));
+          lastProgress=Date.now(); controller.enqueue(packet({activity:{stage}}));
         }
       },12000);
     },
@@ -364,12 +380,15 @@ function normalizedStream(body, type, scope, lookupEnabled) {
           // protocol has already delivered the final event.
           const { value, done } = terminal ? {done:true} : await iterator.next();
           if (finished) return;
+          scope.signal.throwIfAborted();
           if (done || value === "[DONE]") {
-            finished = true; clearInterval(heartbeat);
+            finished = true; cleanup();
+            const tail = filterAnswer("",true);
+            if (tail) { anyText = true; controller.enqueue(packet({response:tail})); }
             if (!anyText && !requested) controller.enqueue(packet({ error: limited ? "模型在输出正文前已用完输出额度。可调低思考等级或调整网关输出上限后重试。" : "模型未返回文本，请重试或切换模型。" }));
             else if (done && !terminal) controller.enqueue(packet({ error: "服务商连接提前结束，回答可能不完整。请重试。" }));
             controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
-            scope.cleanup(); await iterator.return(); return;
+            await iterator.return(); return;
           }
           let data;
           try { data = JSON.parse(value); } catch { throw issue("服务商流式数据无法读取。", 502); }
@@ -379,10 +398,18 @@ function normalizedStream(body, type, scope, lookupEnabled) {
             : type === "google" ? Boolean(data.candidates?.[0]?.finishReason)
             : Boolean(data.choices?.[0]?.finish_reason);
           logPromptUsage(data,scope,type);
-          const text = parsedText(data, type, true);
+          const raw = parsedText(data, type, true);
+          const text = filterAnswer(raw);
+          const summary = readSummary(data);
+          const nextStage = thinkingEvent(data) || summary ? "thinking" : stage === "waiting" ? "model" : stage;
           if (text) {
-            if (!anyText) { anyText=true;clearInterval(heartbeat);touch(); }
+            if (!anyText) { anyText=true;clearInterval(heartbeat); }
+            touch();
             controller.enqueue(packet({ response: text }));
+          }
+          if (summary) controller.enqueue(packet({summary}));
+          if (!anyText && !terminal && (nextStage !== stage || Date.now()-lastProgress >= 12000)) {
+            stage = nextStage; lastProgress = Date.now(); controller.enqueue(packet({activity:{stage}}));
           }
           const lookup = readLookup?.(data);
           if (lookup) {
@@ -395,22 +422,21 @@ function normalizedStream(body, type, scope, lookupEnabled) {
             console.info({event:"model_output_limit",protocol:type,model:scope.model,requestedOutputTokens:scope.cap});
             controller.enqueue(packet({truncated:true,warning:"回答已达到本次输出长度上限，可继续追问。"}));
           }
-          if (text || limited) return;
-          if (!terminal && Date.now()-lastProgress >= 7000) {
-            lastProgress=Date.now();
-            controller.enqueue(packet({activity:{stage:"model"}})); return;
-          }
+          if (text || summary || limited || controller.desiredSize <= 0) return;
         }
-      } catch {
+      } catch (error) {
         if (finished) return;
         finished = true; clearInterval(heartbeat);
-        controller.enqueue(packet({ error: scope.signal.aborted ? "服务商长时间未返回模型数据，请重试或切换模型。" : "服务商连接中断或返回错误，回答未完成。请重试。" }));
+        controller.enqueue(packet({ error: scope.signal.aborted ? "服务商长时间未返回模型数据，请重试或切换模型。" : error.publicMessage ? error.message : "服务商连接中断，回答未完成。请重试。" }));
         controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
-        scope.cancel(); scope.cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {});
+        scope.cancel(); cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {});
       }
     },
-    async cancel() { finished = true; clearInterval(heartbeat); scope.cancel(); scope.cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {}); },
+    async cancel() { finished = true; scope.cancel(); cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {}); },
   });
+}
+export function workersStream(body, signal, allowLookup) {
+  return normalizedStream(body,"workers",requestScope(signal,480000),allowLookup);
 }
 export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity, allowLookup = false } = {}) {
   providerInfo(model.provider);
@@ -427,7 +453,9 @@ export async function runProvider(model, key, messages, { stream = true, signal,
   }
   if (type === "responses" && affinity) body.prompt_cache_key = affinity;
   applyEffort(body, model, effort, type);
-  const scope = requestScope(signal);
+  let summaryType = stream ? requestSummary(body,model,type) : "";
+  const scope = requestScope(signal,480000);
+  scope.firstTextDeadline = Date.now() + 480000;
   scope.model = model.customEndpoint ? "custom" : model.sourceModel;
   scope.cap = body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens ?? null;
   try {
@@ -435,8 +463,11 @@ export async function runProvider(model, key, messages, { stream = true, signal,
     let response;
     let budgetAdjusted = false;
     for (;;) {
-      try { response = await send(!!body.tools || model.provider === "openrouter"); break; }
+      try { response = await send(!!summaryType || !!body.tools || model.provider === "openrouter"); break; }
       catch (error) {
+        if (summaryType && summaryType !== "compatible" && error.summaryUnsupported) {
+          removeSummaryRequest(body,summaryType); summaryType = ""; continue;
+        }
         if (body.tools && error.toolsUnsupported) { delete body.tools; continue; }
         if (model.provider !== "openrouter" || budgetAdjusted || !error.outputLimit || (scope.cap && error.outputLimit >= scope.cap)) throw error;
         scope.cap = body.max_tokens = error.outputLimit;
@@ -444,14 +475,15 @@ export async function runProvider(model, key, messages, { stream = true, signal,
       }
     }
     if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
-      return new Response(normalizedStream(response.body, type, scope, !!body.tools), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+      return new Response(normalizedStream(response.body, type, scope, !!body.tools,summaryType), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
     }
     const data = await boundedJSON(response, 16000000);
     logPromptUsage(data,scope,type);
-    const text = parsedText(data, type, false);
+    const text = cleanAnswer(parsedText(data, type, false));
+    const summary = summaryReader(summaryType)(data);
     const lookup = body.tools && lookupFromMessage(data,type);
     if (!text && !lookup) throw issue("模型未返回文本，请重试或切换模型。", 502);
-    const result = { response: text, ...(lookup ? {lookup} : {}), ...(isTruncated(data, type) ? { truncated:true,warning:"回答已达到本次输出长度上限，可继续追问。" } : {}) };
+    const result = { response: text, ...(summary ? {summary} : {}), ...(lookup ? {lookup} : {}), ...(isTruncated(data, type) ? { truncated:true,warning:"回答已达到本次输出长度上限，可继续追问。" } : {}) };
     scope.cleanup();
     return stream ? new Response(`data: ${JSON.stringify(result)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } }) : result;
   } catch (e) {

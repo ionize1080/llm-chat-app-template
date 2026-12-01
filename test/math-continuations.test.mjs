@@ -22,6 +22,12 @@ test("restarted equations, unrelated questions and code fences are never spliced
     assert.deepEqual(mathConversation(messages),messages.map(m=>m.content));
   }
 });
+test("an exact restart completes the historical equation and preserves the following explanation",()=>{
+  const views=mathConversation(turns("先计算：\n\n$$\na=\\frac{","$$\na=\\frac{1}{2}\n$$\n\n所以成立。"));
+  assert.equal(parseMathMarkdown(views[0]).tail,null);
+  assert.equal(parseMathMarkdown(views[0]).math.at(-1).tex,"a=\\frac{1}{2}");
+  assert.equal(views[2],"所以成立。");
+});
 test("orphan delimiter cannot swallow an explanation and the next display",()=>{
   const parsed=parseMathMarkdown("^{b}\n$$\n\n**解释：** 使用 $x$。\n\n$$\ny^2\n$$");
   assert.match(parsed.html,/<strong>解释：<\/strong>/);assert.deepEqual(parsed.math.map(m=>m.tex),["x","y^2"]);

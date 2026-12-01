@@ -345,7 +345,7 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
   }
   initConnections({api, refresh, getUser, toast});
   $("#model-trigger").onclick=()=>$("#model-picker").hidden?open():close();
-  $("#browse-models").onclick=open;
+  $("#browse-models").onclick=()=>{$("#account-dialog").close();open();};
   $("#models-close").onclick=()=>close(true);
   $("#models-refresh").onclick=()=>refresh(true);
   $("#model-search").oninput=render;
@@ -353,8 +353,7 @@ export function initModelHub({api, getUser, getModels, setModels, getBusy, toast
   document.querySelectorAll("[data-model-scope]").forEach(b=>b.onclick=()=>{scope=b.dataset.modelScope;document.querySelectorAll("[data-model-scope]").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));render();});
   $("#model-login").onclick=login;
   $("#model-keys").onclick=()=>openKeys();
-  $("#keys-open").onclick=()=>openKeys();
-  $("#account-keys").onclick=()=>openKeys();
+  $("#keys-open").onclick=()=>{$("#account-dialog").close();openKeys();};
   $("#key-form").onsubmit=e=>{e.preventDefault();keyAction(true);};
   $("#key-verify").onclick=()=>keyAction(false);
   $("#key-reveal").onclick=()=>{const shown=$("#api-key").type==="password";$("#api-key").type=shown?"text":"password";$("#key-reveal").setAttribute("aria-pressed",String(shown));$("#key-reveal").setAttribute("aria-label",shown?"隐藏密钥":"显示密钥");};

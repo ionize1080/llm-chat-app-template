@@ -1,63 +1,117 @@
-const xml = text => String(text).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,"").replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"})[c]);
-export function blocks(content) {
-  return content.split(/\r?\n/).filter(l=>l.trim()).map(line=>{
-    const match=/^(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)?(.*)$/.exec(line.trim());
-    const prefix=(match[1]||"").trim();
-    return {kind:prefix==="#"?"title":prefix.startsWith("#")?"heading":prefix?"list":"paragraph",
-      text:match[2].replace(/\*\*([^*]+)\*\*/g,"$1").replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,"$1 ($2)")};
+import { marked } from "marked";
+
+function safeLink(href) {
+  try { const url = new URL(href); return ["http:","https:"].includes(url.protocol) ? url.href : undefined; }
+  catch { return undefined; }
+}
+function runs(tokens, style = {}) {
+  return (tokens || []).flatMap(t => {
+    const options = {...style};
+    if (t.type === "strong") options.bold = true;
+    if (t.type === "em") options.italic = true;
+    if (t.type === "codespan") options.code = true;
+    if (t.type === "link") options.link = safeLink(t.href);
+    return t.tokens ? runs(t.tokens,options) : [{...options,text:t.type === "br" ? "\n" : t.text || ""}];
   });
 }
-export function slides(content) {
-  const pages=[];
-  let page;
-  const outline=blocks(content);
-  // A leading document title labels the deck. A second-level heading starts
-  // a slide, so a one-slide brief does not acquire an extra title slide.
-  if (outline[0]?.kind === "title" && outline[1]?.kind === "heading") outline.shift();
-  for (const b of outline) {
-    if (b.kind==="title" || b.kind==="heading" || !page) {
-      page={title:b.text,lines:[]}; pages.push(page); continue;
-    }
-    const chunks=b.text.match(/[\s\S]{1,160}/gu)||[];
-    for (const text of chunks) {
-      if (page.lines.length===5 || (page.lines.length && page.lines.join("").length+text.length>330)) {
-        page={title:page.title.replace(/（续）$/,"")+"（续）",lines:[]}; pages.push(page);
-      }
-      page.lines.push(text);
+export const plain = values => values.map(r=>r.text).join("");
+export function blocks(content) {
+  const result = [];
+  let listId = 0;
+  function add(kind, values, extra = {}) { result.push({kind,runs:values,text:plain(values),...extra}); }
+  function visit(tokens,depth = 0) {
+    for (const t of tokens) {
+      if (t.type === "table") {
+        add("table",[],{rows:[t.header,...t.rows].map(row=>row.map(cell=>runs(cell.tokens)))});
+      } else if (t.type === "list") {
+        const group = ++listId;
+        for (const [i,item] of t.items.entries()) {
+          const nested = item.tokens.filter(x=>x.type === "list");
+          const values = runs(item.tokens.filter(x=>x.type !== "list"));
+          add("list",values,{depth,group,number:t.ordered ? Number(t.start)+i : null});
+          visit(nested,depth+1);
+        }
+      } else if (t.type === "heading") add(t.depth === 1 ? "title" : "heading",runs(t.tokens),{level:t.depth});
+      else if (t.type === "blockquote") add("quote",runs(t.tokens));
+      else if (t.type === "code") add("code",[{text:t.text,code:true}]);
+      else if (t.type === "html" && /^<!--\s*pagebreak\s*-->$/i.test(t.raw.trim())) add("break",[]);
+      else if (t.type === "hr") add("rule",[]);
+      else if (t.type !== "space") add("paragraph",t.tokens ? runs(t.tokens) : [{text:t.text || t.raw || ""}]);
     }
   }
+  visit(marked.lexer(content,{gfm:true})); return result;
+}
+const lineWidth = text => Array.from(text).reduce((n,c)=>n+(/[\u2e80-\uffff]/u.test(c)?2:1),0);
+export function slideItemHeight(b) {
+  if (b.kind === "table") {
+    const cols = b.rows[0].length;
+    return b.rows.reduce((h,row)=>h + Math.max(...row.map(c=>Math.max(1,Math.ceil(lineWidth(plain(c))/(100/cols)))))*.32 + .17,0)+.15;
+  }
+  return .23 + Math.max(1,Math.ceil(lineWidth(b.text)/79),b.text.split("\n").length)*.4;
+}
+export function slides(content) {
+  const deck = blocks(content), pages = [];
+  const firstSlide=deck.findIndex(b=>b.kind==="heading" && b.level===2);
+  const intro=firstSlide>0 ? deck.splice(0,firstSlide).filter(b=>b.kind!=="title" && b.text).map(b=>b.text) : [];
+  let page, used = 0;
+  function start(title) { page = {title,items:[],notes:[]}; pages.push(page); used = 0; }
+  function place(item) {
+    const height = slideItemHeight(item);
+    if (used && used+height > 8.0) start(page.title.replace(/（续）$/,"")+"（续）");
+    page.items.push(item); used += height;
+  }
+  for (const block of deck) {
+    if (block.kind === "title" || (block.kind === "heading" && block.level === 2)) { start(block.text); continue; }
+    if (block.kind === "break" || block.kind === "rule") continue;
+    if (!page) start("演示文稿");
+    if (block.kind === "quote" && /^(?:notes?|speaker notes?|讲者备注|演讲备注|备注)\s*[:：]/i.test(block.text)) {
+      page.notes.push(block.text.replace(/^[^:：]+[:：]\s*/,"")); continue;
+    }
+    if (block.kind === "table") {
+      const [header,...rows] = block.rows; let part = [header];
+      for (const row of rows) {
+        if (part.length > 1 && slideItemHeight({...block,rows:[...part,row]}) > 7.8) { place({...block,rows:part}); part=[header]; }
+        part.push(row);
+      }
+      place({...block,rows:part});
+    } else if (lineWidth(block.text)>620) {
+      // Preserve long passages in editable continuation slides.
+      for (const text of block.text.match(/[\s\S]{1,210}/gu) || []) place({...block,text,runs:[{text}]});
+    } else place(block);
+  }
+  if(pages.length && intro.length) pages[0].notes.unshift(...intro);
   return pages;
 }
 export async function presentation(content, Library) {
-  const doc=new Library();
-  doc.layout="LAYOUT_WIDE"; doc.author="VEAIX"; doc.subject="演示文稿";
-  const pages=slides(content);
-  doc.title=pages[0]?.title || "演示文稿";
+  const doc = new Library(), pages = slides(content);
+  doc.layout="LAYOUT_WIDE"; doc.author="VEAIX"; doc.title=blocks(content)[0]?.text || "演示文稿";
+  doc.theme={headFontFace:"Microsoft YaHei",bodyFontFace:"Microsoft YaHei",lang:"zh-CN"};
   for (const [index,page] of pages.entries()) {
-    const slide=doc.addSlide(); const cover=index===0 && !page.lines.length;
-    slide.background={color:cover?"243D39":"FBF8F2"};
-    const tx=(text,options)=>slide.addText(text,{fontFace:"Microsoft YaHei",margin:0,breakLine:false,fit:"shrink",...options});
-    tx(page.title,{x:0.85,y:cover?2.1:0.65,w:11.6,h:cover?2.2:1.0,fontSize:cover?44:32,bold:true,color:cover?"FFFFFF":"243D39",valign:"mid"});
-    if (page.lines.length) {
-      const rich=page.lines.map((text,i)=>({text,options:{bullet:{indent:23},breakLine:i<page.lines.length-1}}));
-      tx(rich,{x:1.0,y:1.95,w:11.1,h:4.65,fontSize:23,color:"243D39",valign:"top",paraSpaceAfterPt:16});
+    const slide=doc.addSlide(), cover=index===0 && !page.items.length;
+    slide.background={color:cover?"263E3A":"FFFCF7"};
+    const tx=(text,opts)=>slide.addText(text,{fontFace:"Microsoft YaHei",margin:0,fit:"shrink",color:"263E3A",...opts});
+    const rich=rs=>rs.map(r=>({text:r.text,options:{bold:r.bold,italic:r.italic,...(r.link?{hyperlink:{url:r.link}}:{})}}));
+    slide.addShape(doc.ShapeType.rect,{x:.72,y:.63,w:.68,h:.065,line:{transparency:100},fill:{color:cover?"E6A877":"AB4D36"}});
+    tx(page.title,{x:.72,y:cover?2.5:.82,w:11.87,h:cover?2:1,fontSize:cover?42:32,bold:true,color:cover?"FFFFFF":"263E3A"});
+    const scale=Math.min(1,4.82/(page.items.reduce((sum,b)=>sum+slideItemHeight(b),0)||1));
+    let y=1.97;
+    for (const b of page.items) {
+      const h=slideItemHeight(b)*scale;
+      if (b.kind === "table") {
+        const rows=b.rows.map((r,i)=>r.map(c=>({text:rich(c),options:{fill:i===0?"28504A":i%2?"F1F5EF":"FFFFFF",color:i===0?"FFFFFF":"253B37",bold:i===0}})));
+        slide.addTable(rows,{x:.72,y,w:11.87,h:Math.min(h-.1,4.72),colW:11.87/rows[0].length,fontFace:"Microsoft YaHei",fontSize:Math.max(10,15*scale),margin:.06*scale,border:{type:"solid",pt:.6,color:"CBD6CE"},autoPage:false});
+      } else {
+        const prefix=b.kind==="list" ? (b.number ? b.number+". " : "• ") : "";
+        tx([...(prefix?[{text:prefix}]:[]),...rich(b.runs)],{x:.76,y,w:11.78,h:h-.1,fontSize:(b.kind==="heading"?23:20)*scale,bold:b.kind==="heading",valign:"top"});
+      }
+      y+=h;
     }
-    tx(String(index+1)+" / "+pages.length,{x:11.25,y:6.9,w:1.15,h:0.3,fontSize:11,align:"right",color:cover?"CFD9D3":"58716B"});
+    tx((index+1)+" / "+pages.length,{x:11.2,y:7.02,w:1.4,h:.24,fontSize:10,align:"right",color:cover?"E8EDE6":"66756C"});
+    if (page.notes.length) slide.addNotes(page.notes);
   }
   return doc.write({outputType:"blob",compression:true});
 }
-export async function documentFile(content, Zip) {
-  const zip=new Zip();
-  const mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  zip.file("[Content_Types].xml",'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
-  const rel=(id,type,target)=>'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'+type+'" Target="'+target+'"/></Relationships>';
-  zip.file("_rels/.rels",rel("rId1","officeDocument","word/document.xml"));
-  zip.file("word/_rels/document.xml.rels",rel("rId1","styles","styles.xml"));
-  const ns='xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-  const styles=[["Normal","Normal",22],["Title","Title",42],["Heading1","Heading 1",30]].map(([id,name,size])=>
-    '<w:style w:type="paragraph" w:styleId="'+id+'"><w:name w:val="'+name+'"/><w:pPr><w:spacing w:before="'+(id==="Normal"?0:180)+'" w:after="110"/>'+(id==="Heading1"?'<w:outlineLvl w:val="0"/>':'')+'</w:pPr><w:rPr><w:rFonts w:ascii="Calibri" w:eastAsia="Microsoft YaHei"/>'+(id==="Normal"?'':'<w:b/>')+'<w:sz w:val="'+size+'"/></w:rPr></w:style>').join("");
-  zip.file("word/styles.xml",'<w:styles '+ns+'>'+styles+'</w:styles>');
-  const paragraphs=blocks(content).map(({kind,text})=>'<w:p><w:pPr><w:pStyle w:val="'+({title:"Title",heading:"Heading1"}[kind]||"Normal")+'"/></w:pPr><w:r><w:t xml:space="preserve">'+xml((kind==="list"?"• ":"")+text)+'</w:t></w:r></w:p>').join("");
-  zip.file("word/document.xml",'<w:document '+ns+'><w:body>'+paragraphs+'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1320" w:bottom="1440" w:left="1320"/></w:sectPr></w:body></w:document>');
-  return zip.generateAsync({type:"blob",mimeType:mime,compression:"DEFLATE"});
+export async function documentFile(content) {
+  const {buildWord} = await import("./word-export.mjs");
+  return buildWord(blocks(content));
 }

@@ -13,10 +13,12 @@ import { streamSearchTurn } from "./search-turn.mjs";
 import { lookupTools, lookupFromMessage } from "./search-tool.mjs";
 import { builtinModels, getCatalog, parseRemoteModel, resolveRemoteModel, clearProviderCatalog } from "./catalog.mjs";
 import { listKeys, saveKey, verifyKey, deleteKey, storageAvailable } from "./byok.mjs";
-import { applyEffort } from "./effort.mjs";
+import { applyEffort, effortLevels } from "./effort.mjs";
 import { manageConnections, connectionCards, resolveConnection } from "./connections.mjs";
-import { fileInstructions } from "./file-format.mjs";
-import { runProvider } from "./providers.mjs";
+import { fileInstructions, requestedFormat } from "./file-format.mjs";
+import { previewShell } from "./preview.mjs";
+import { researchEvidence, reportGuide, sourceCards } from "./research.mjs";
+import { runProvider, workersStream } from "./providers.mjs";
 import { historyRecord, saveRecord } from "./history.mjs";
 import { verifyChallenge, guestPass, guestExpiry } from "./turnstile.mjs";
 import { EMAIL, readRecentModels, rememberModel } from "./account-models.mjs";
@@ -258,7 +260,8 @@ async function chat(request, env, ip, user) {
   const remote = custom ? await resolveConnection(env, EMAIL, b.model) : remoteId ? await resolveRemoteModel(env, EMAIL, b.model, request.signal) : null;
   const model = remote?.model || (b.model ? MODELS.find((m) => m.id === b.model) : MODELS[0]);
   if (!model) return json({ error: "模型不存在，请刷新页面。" }, 400);
-  if ((model.paid || b.search === true) && !user)
+  const research = b.research === true;
+  if ((model.paid || b.search === true || research) && !user)
     return json({ error: "联网搜索和付费模型仅限登录用户使用。" }, 403);
   if (!user && !(await guestExpiry(request,env))) return json({error:"请完成人机验证后发送消息。",code:"guest_verification"},428);
   if (messages.some((m) => m.image) && !model.vision)
@@ -266,15 +269,22 @@ async function chat(request, env, ip, user) {
   const cn = isCN(request);
   if (cn && !(await moderate(env, messages))) return sseText(REFUSAL);
   const last = messages.at(-1), intent = searchIntent(last.content);
-  if (b.search !== true || intent.optOut) return modelAnswer(request,env,b,model,remote,messages,cn,[]);
+  if ((!research && b.search !== true) || intent.optOut) return modelAnswer(request,env,b,model,remote,messages,cn,[]);
+  if(research){
+    b.format=requestedFormat(last.content.split("<uploaded_document")[0],b.format)||"md";
+    if(!b.effort && effortLevels(model).includes("high"))b.effort="high";
+  }
   const {readable,writable} = new TransformStream();
   const writer = writable.getWriter(), encoder = new TextEncoder();
   const cancelled = new AbortController();
-  const signal = AbortSignal.any([request.signal,cancelled.signal]);
+  const deadline=research ? AbortSignal.timeout(30*60000) : null;
+  const signal = AbortSignal.any([request.signal,cancelled.signal,...(deadline?[deadline]:[])]);
   writer.closed.catch(() => cancelled.abort());
   const emit = data => writer.write(encoder.encode("data: " + JSON.stringify(data) + "\n\n"));
   const progress = activity => b.searchProgress ? emit({activity}) : Promise.resolve();
   const pump = async () => {
+    let pingPending=false;
+    const heartbeat=research && setInterval(()=>{if(!pingPending && !signal.aborted){pingPending=true;writer.write(encoder.encode(": research\n\n")).catch(()=>{}).finally(()=>{pingPending=false;});}},20000);
     let sources = [], searched = false;
     const budget = {batches:maxSearchResults / 5};
     const privateContext = messages.some(m => m.image || m.content.includes("<uploaded_document"));
@@ -300,22 +310,29 @@ async function chat(request, env, ip, user) {
     };
     try {
       await writer.write(encoder.encode(": connected\n\n"));
-      if (intent.explicit || intent.fresh) await gather();
+      let guide="";
+      if (research) {
+        const evidence = await researchEvidence(env,messages,{cn,checkQuery:moderate,engine:b.searchEngine,
+          scope:env.AUTH_HASH && env.AUTH_HASH+":"+EMAIL,origin:new URL(request.url).origin,signal,progress});
+        sources=evidence.sources; searched=true;
+        guide=reportGuide+"\nResearch plan: "+JSON.stringify(evidence.plan)+(evidence.limitReason?"\nCollection limitation: "+evidence.limitReason:"");
+      } else if (intent.explicit || intent.fresh) await gather();
       if (searched && !sources.length) {
         await emit({response:"这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"});
       } else {
-        await streamSearchTurn({emit,signal,canLookup:() => budget.batches > 0 && sources.length < maxSearchResults,
+        await streamSearchTurn({emit,signal,canLookup:() => !research && budget.batches > 0 && sources.length < maxSearchResults,
           lookup:async terms => {
             const found = await gather(terms);
             if (!found && !sources.length) throw Object.assign(new Error("这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"),{status:422});
             return found;
           },
-          runModel:(guide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,guide,draft,allowLookup)});
+          runModel:(lookupGuide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,guide||lookupGuide,draft,allowLookup)});
       }
       await writer.write(encoder.encode("data: [DONE]\n\n"));
     } catch (e) {
-      if (!signal.aborted) { const failure=publicFailure(e); await emit({error:failure.message}).catch(()=>{}); }
-    } finally { await writer.close().catch(()=>{}); }
+      if (deadline?.aborted && !request.signal.aborted) await emit({error:"本次研究已到 30 分钟时限，已保留收到的内容。"}).catch(()=>{});
+      else if (!signal.aborted) { const failure=publicFailure(e); await emit({error:failure.message}).catch(()=>{}); }
+    } finally { if(heartbeat)clearInterval(heartbeat);await writer.close().catch(()=>{}); }
   };
   void pump();
   return new Response(readable,{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
@@ -328,7 +345,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
     ...(model.paid ? {gateway:{id:env.AI_GATEWAY_ID,skipCache:true}} : {}),
     ...(affinity ? {extraHeaders:{"x-session-affinity":affinity}} : {}),
   };
-  const citations = sources.map(({title,url,engine}) => ({title,url,engine}));
+  const citations = sourceCards(sources);
   if (model.paid && !remote) await dailyAllowance(env, "premium", 100);
   if (remote) await dailyAllowance(env, "byok", 500);
   const input = params(model.id, messages, cn, !cn, sources, remote ? undefined : b.effort, b.format, guide, draft);
@@ -350,7 +367,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   ) : await env.AI.run(model.id, input, options);
   const body = stream instanceof Response ? stream.body : stream;
   if (body instanceof ReadableStream) {
-    const reader = body.getReader();
+    const reader = (remote ? body : workersStream(body,request.signal,allowLookup)).getReader();
     const encoder = new TextEncoder();
     return new Response(
       new ReadableStream({
@@ -432,6 +449,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
+    if (path === "/api/artifact-preview" && request.method === "GET") return previewShell();
     try {
       if (
         !["GET", "HEAD"].includes(request.method) &&

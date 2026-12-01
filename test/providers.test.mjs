@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PROVIDERS, discoverModels, runProvider } from "../src/providers.mjs";
+import { PROVIDERS, discoverModels, runProvider, sseEvents } from "../src/providers.mjs";
 import { streamSearchTurn } from "../src/search-turn.mjs";
 
 const response = (value, status = 200) => Response.json(value, { status });
@@ -235,7 +235,46 @@ test("a Fable gateway finishes on its Anthropic stop event even if the HTTP body
   const {body}=await runProvider({...model("anthropic","claude-fable-5-2"),customEndpoint:"https://gateway.example/v1"},"fixture",messages,{effort:"medium"});
   const out=await new Response(body).text();
   assert(out.includes("首字") && out.includes("正文") && out.includes("[DONE]"));
-  assert(out.includes('"stage":"model"'));assert(!out.includes("PRIVATE_THOUGHT"));assert(stopped);
+  assert(out.includes('"stage":"thinking"'));assert(!out.includes("PRIVATE_THOUGHT"));assert(stopped);
+});
+
+test("reasoning providers separate explicit public summaries from signatures and private reasoning",async t=>{
+  const cases=[
+    {m:{...model("anthropic","claude-fable-5-2"),customEndpoint:"https://gateway.example/v1"},
+      check:b=>assert.deepEqual(b.thinking,{type:"adaptive",display:"summarized"}),events:[
+        {type:"content_block_start",index:0,content_block:{type:"thinking",thinking:""}},
+        {type:"content_block_delta",index:0,delta:{type:"thinking_delta",thinking:"公开摘要"}},
+        {type:"content_block_delta",index:0,delta:{type:"signature_delta",signature:"PRIVATE"}},
+        {type:"content_block_stop",index:0},{type:"content_block_delta",index:1,delta:{type:"text_delta",text:"正文"}},{type:"message_stop"}]},
+    {m:model("openai","gpt-5"),check:b=>assert.equal(b.reasoning.summary,"auto"),events:[
+      {type:"response.reasoning_summary_text.delta",delta:"公开摘要"},{type:"response.reasoning_text.delta",delta:"PRIVATE"},
+      {type:"response.output_text.delta",delta:"正文"},{type:"response.completed"}]},
+    {m:model("google","gemini-2.5-pro"),check:b=>assert(b.generationConfig.thinkingConfig.includeThoughts),events:[
+      {candidates:[{content:{parts:[{thought:true,text:"公开摘要",thoughtSignature:"PRIVATE"},{text:"正文"}]},finishReason:"STOP"}]}]},
+    {m:model("openrouter","anthropic/claude-opus-5.5"),check:()=>{},events:[
+      {choices:[{delta:{reasoning:"PRIVATE",reasoning_details:[{type:"reasoning.text",text:"PRIVATE"},{type:"reasoning.summary",summary:"公开摘要"}]}}]},
+      {choices:[{delta:{content:"正文"},finish_reason:"stop"}]}]}
+  ];
+  let current;mockFetch(t,async(_,init)=>{
+    current.check(JSON.parse(init.body));return chunks(current.events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join(""));
+  });
+  for(current of cases) {
+    const packets=[];for await(const data of sseEvents((await runProvider(current.m,"fixture",messages)).body))if(data!=="[DONE]")packets.push(JSON.parse(data));
+    assert.equal(packets.map(e=>e.response||"").join(""),"正文");
+    assert.equal(packets.map(e=>e.summary||"").join(""),"公开摘要");assert(!JSON.stringify(packets).includes("PRIVATE"));
+  }
+});
+
+test("a gateway that rejects display summaries still produces an answer at the selected effort",async t=>{
+  let attempts=0;
+  mockFetch(t,async(_,init)=>{
+    const b=JSON.parse(init.body);assert.equal(b.output_config.effort,"medium");
+    if(++attempts===1){assert.equal(b.thinking.display,"summarized");return Response.json({error:{message:"unsupported thinking.display"}},{status:400});}
+    assert.equal(b.thinking,undefined);
+    return chunks('data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"PRIVATE"}}\n\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"正文"}}\n\ndata: {"type":"message_stop"}\n\n');
+  });
+  const output=await (await runProvider({...model("anthropic","claude-fable-5-2"),customEndpoint:"https://gateway.example/v1"},"fixture",messages,{effort:"medium"})).text();
+  assert.equal(attempts,2);assert(output.includes("正文"));assert(!output.includes("PRIVATE"));
 });
 
 test("the first visible word may arrive after two minutes, while an unresponsive stream still has a deadline",async t=>{

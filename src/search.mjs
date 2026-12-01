@@ -1,7 +1,7 @@
 import { forbidden } from "./moderation.mjs";
 import { cleanAnswer, extractText, REFUSAL } from "./shared.mjs";
 
-// A link is displayed, never fetched by this Worker. Reject local/private targets.
+// Only absolute public web URLs can appear in citations.
 export function publicURL(value) {
   try {
     const u = new URL(value);
@@ -78,7 +78,7 @@ export function normalizeSources(items, cn, query = "", limit = 5) {
   return sources;
 }
 
-async function searchJSON(env, instruction, input, tokens) {
+export async function searchJSON(env, instruction, input, tokens) {
   const result = await env.AI.run("@cf/zai-org/glm-4.7-flash", {
     messages: [{ role: "system", content: instruction }, { role: "user", content: input }],
     max_completion_tokens: tokens,
@@ -91,7 +91,14 @@ const batchSize = 5;
 export const maxSearchResults = 20;
 const queryText = value => typeof value === "string" ? value.trim().slice(0, 300) : "";
 const normalizeQuery = value => value.trim().normalize("NFC").replace(/\s+/g, " ");
-const publicPrompt = content => String(content || "").split("<uploaded_document")[0].trim();
+export function publicSearchText(content) {
+  return String(content || "").split("<uploaded_document")[0]
+    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[a-zA-Z0-9]{16,}|eyJ[\w-]{12,}\.[\w-]+\.[\w-]+)\b/g,"[redacted]")
+    .replace(/\b(?:api[_ -]?key|access[_ -]?token|password|authorization|密钥|密码)\s*[:=：]\s*(?:Bearer\s+)?[^\s,，;；]+/gi,"[redacted]")
+    .replace(/\b[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b/gi,"[redacted]")
+    .replace(/([?&](?:token|api[_-]?key|password|signature|session|access_token)=)[^&#\s]+/gi,"$1[redacted]").trim();
+}
+const publicPrompt=publicSearchText;
 
 async function cacheSlot(origin, scope, parts, ttl) {
   if (!scope || !origin || !globalThis.caches?.default || !ttl) return {};
@@ -187,9 +194,9 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
   const {optOut, explicit, fresh:current} = searchIntent(text);
   if (optOut) return {searched:false,sources:[]};
   const fresh = !hasAttachment && current;
-  const lookup = queryText(options.lookup);
+  const lookup = queryText(publicSearchText(options.lookup));
   const mustSearch = explicit || fresh || options.requested;
-  const resultSlot = await cacheSlot(origin, scope, ["answer-evidence-v3",cn,channel,date,normalizeQuery(question),context,hasAttachment,lookup,!!options.requested], ttl);
+  const resultSlot = await cacheSlot(origin, scope, ["answer-evidence-v3",cn,channel,date,normalizeQuery(question),context,hasAttachment,lookup,!!options.requested,!!options.deep], ttl);
   signal?.throwIfAborted();
   if (resultSlot.hit) {
     console.log(JSON.stringify({event:"web_search",resultCache:"hit",upstream:0}));
@@ -215,10 +222,11 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
   const news = fresh && /新闻|头条|要闻|快讯|时事|\b(?:news|headlines?)\b/i.test(question);
   let upstream = 0, batchHits = 0, successful = 0;
   // Reserve at most four five-result batches, including empty and failed attempts.
-  for (let round = 0; budget.batches > 0 && query; round++) {
+  for (let round = 0; budget.batches > 0 && query && (!options.deep || round === 0); round++) {
     signal?.throwIfAborted();
-    const provider = single ? engine : round % 2 === 0 ? "exa" : "linkup";
+    const provider = single ? engine : (round + (options.sequence || 0)) % 2 === 0 ? "exa" : "linkup";
     if (news && !/(?:19|20)\d{2}|\d{1,2}月/.test(question + " " + query)) query += " " + date;
+    query=publicSearchText(query);
     const normalized = normalizeQuery(query);
     const identity = provider + "\n" + normalized.toLowerCase();
     if (seen.has(identity)) break;
@@ -239,6 +247,7 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
         await dailyAllowance(env, "search", 200);
         signal?.throwIfAborted();
         upstream++;
+        budget.upstream = (budget.upstream || 0) + 1;
         const response = await env.AI.websearch({
           gatewayId:env.AI_GATEWAY_ID, provider, limit:batchSize,
           query:cn ? query + " (site:gov.cn OR site:edu.cn OR site:news.cn OR site:people.com.cn OR site:developers.cloudflare.com OR site:developer.mozilla.org OR site:docs.python.org OR site:learn.microsoft.com)" : query,
@@ -254,7 +263,7 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
         signal?.throwIfAborted();
         degraded = true;
         if (e.status === 429) { if (selected.length) break; throw e; }
-        if (!single && round === 0) { query = alternate || query; continue; }
+        if (!options.deep && !single && round === 0) { query = alternate || query; continue; }
         if (successful) break;
         throw Object.assign(new Error("联网搜索暂不可用，请稍后重试。"), {status:503});
       }
@@ -262,6 +271,7 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
     successful++;
     signal?.throwIfAborted();
     const candidates = normalizeSources([...selected,...rows], cn, question, maxSearchResults).slice(selected.length);
+    if (options.deep) { selected.push(...candidates); break; }
     const remaining = budget.batches * batchSize;
     const review = await reviewEvidence(env, question, queries, candidates, selected, remaining, date);
     selected.push(...review.sources);

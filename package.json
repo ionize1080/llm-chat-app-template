@@ -36,9 +36,13 @@
     "build": "node build.mjs"
   },
   "dependencies": {
-    "dompurify": "^3.4.17",
-    "katex": "^0.16.47",
+    "@embedpdf/fonts-sc": "1.0.0",
+    "agents": "0.34.1",
+    "docx": "9.16.2",
+    "dompurify": "3.5.0",
+    "katex": "0.19.1",
     "marked": "^17.0.6",
-    "pdfjs-dist": "^5.7.284"
+    "pdfjs-dist": "6.5.438",
+    "pdfmake": "0.3.15"
   }
 }

@@ -45,19 +45,42 @@ export const MODELS = [
 export const REFUSAL =
   "抱歉，我无法就该话题提供帮助。我们可以讨论编程实践、通用文学鉴赏或旅行计划等话题。";
 export function extractText(x) {
-  return (
+  const value = (
     x?.choices?.[0]?.message?.content ??
     x?.choices?.[0]?.delta?.content ??
     x?.choices?.[0]?.text ??
     x?.response ??
     ""
   );
+  if (typeof value === "string") return value;
+  return Array.isArray(value) ? value.filter(p=>p?.type === "text" || p?.type === "output_text").map(p=>typeof p.text === "string" ? p.text : "").join("") : "";
 }
 export function cleanAnswer(s) {
-  return s
-    .replace(/<think>[\s\S]*?(<\/think>|$)/gi, "")
-    .replace(/<\/?final>/gi, "")
-    .trim();
+  const answer = s.replace(/^(?:\s*<think>[\s\S]*?(?:<\/think>|$))+/i,"").trim();
+  return /^<final>/i.test(answer) ? answer.slice(7).replace(/<\/final>$/i,"").trim() : answer;
+}
+// Some text-only gateways wrap a private preamble in the answer field. Filter
+// it before forwarding SSE, even when the delimiters cross packet boundaries.
+export function answerStream() {
+  let pending = "", thinking = false, body = false;
+  return (delta, end = false) => {
+    if (body) return delta;
+    pending += delta;
+    for (;;) {
+      if (thinking) {
+        const close = pending.toLowerCase().indexOf("</think>");
+        if (close < 0) { pending = pending.slice(-7); return ""; }
+        pending = pending.slice(close+8); thinking = false;
+      }
+      const start = pending.trimStart().toLowerCase();
+      if (start.startsWith("<think>")) {
+        pending = pending.trimStart().slice(7); thinking = true; continue;
+      }
+      if (!end && "<think>".startsWith(start)) return "";
+      body = true;
+      const text = pending; pending = ""; return text;
+    }
+  };
 }
 export function isCN(request) {
   return request.cf?.country === "CN";

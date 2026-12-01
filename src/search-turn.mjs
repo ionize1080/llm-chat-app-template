@@ -56,7 +56,8 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
       if (data.error || data.errors?.length) { await emit(data); return; }
       if (data.sources?.length) await emit({sources:data.sources});
       if (data.warning) await emit({warning:data.warning,truncated:data.truncated});
-      if (data.activity?.stage === "model" || data.activity?.stage === "waiting") await emit({activity:data.activity});
+      if (["waiting","model","thinking"].includes(data.activity?.stage)) await emit({activity:{stage:data.activity.stage}});
+      if (typeof data.summary === "string" && data.summary) await emit({summary:data.summary});
       pending += extractText(data);
       const nativeLookup = allowed && (data.lookup || readBuiltinLookup(data));
       if (typeof nativeLookup === "string" && nativeLookup && !collecting) {
