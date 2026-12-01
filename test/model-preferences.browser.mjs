@@ -578,3 +578,16 @@ test("interrupted research exposes completed files while the open draft stays re
   assert.equal(await files.nth(1).getByRole("button",{name:"下载",exact:true}).count(),0);
   assert(await page.getByRole("button",{name:"继续研究"}).isVisible());
 });
+
+test("each PDF page exposes its own citation target and selectable Chinese text",async()=>{
+  await visit(page);await login(page);
+  const source="# 来源报告\n\n第一页参考[第一份文档](https://example.org/first)。\n\n<!-- pagebreak -->\n\n## 第二页\n\n复核[第二份文档](https://example.org/second)。";
+  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-pdf\n"+source+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await page.locator("#input").fill("生成 PDF 报告");await page.locator("#input").press("Enter");
+  const view=page.locator("#canvas-panel .office-view"),first=view.locator('.pdf-link[href="https://example.org/first"]');
+  await first.waitFor({timeout:20000});assert.equal(await first.getAttribute("rel"),"noopener noreferrer");
+  assert(await first.evaluate(a=>{const box=a.getBoundingClientRect();return box.width>3 && box.height>2 && document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===a;}));
+  await view.getByRole("button",{name:"下一页"}).click();await view.locator('.pdf-link[href="https://example.org/second"]').waitFor();
+  assert.equal(await first.count(),0);await view.locator(".pdf-text summary").click();
+  await view.locator(".pdf-text p").filter({hasText:"第二份文档"}).waitFor();
+});

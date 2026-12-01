@@ -1,6 +1,6 @@
 import { marked } from "marked";
 
-function safeLink(href) {
+export function safeLink(href) {
   try { const url = new URL(href); return ["http:","https:"].includes(url.protocol) ? url.href : undefined; }
   catch { return undefined; }
 }

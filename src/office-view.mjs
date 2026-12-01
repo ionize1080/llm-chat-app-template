@@ -1,4 +1,4 @@
-import { blocks, slides, slideGeometry, documentFile } from "./office.mjs";
+import { blocks, slides, slideGeometry, documentFile, safeLink } from "./office.mjs";
 import { calculatedSheets, workbookSheets } from "./workbook.mjs";
 import { pdfFile } from "./pdf-output.mjs";
 import { wordPages } from "./word-pages.mjs";
@@ -25,6 +25,29 @@ function displayBlock(b) {
   const tag=b.level?"h"+b.level:({quote:"blockquote",code:"pre",break:"hr",rule:"hr"}[b.kind] || "p");
   const n=el(tag);if(b.kind==="list"){n.className="office-list";n.append(b.number===null?"•  ":b.number+". ");n.style.paddingInlineStart=(b.depth+1)+"em";}
   n.append(...inline(b.runs));return n;
+}
+function pdfLinks(page,viewport,annotations){
+  const boxes=[];
+  for(const item of annotations){
+    const url=item.subtype==="Link" && safeLink(item.url);
+    if(!url || !Array.isArray(item.rect) || item.rect.length!==4 || !item.rect.every(Number.isFinite))continue;
+    const [x1,y1]=viewport.convertToViewportPoint(item.rect[0],item.rect[1]),[x2,y2]=viewport.convertToViewportPoint(item.rect[2],item.rect[3]);
+    const bound=n=>Math.min(100,Math.max(0,n));
+    const left=bound(Math.min(x1,x2)/viewport.width*100),right=bound(Math.max(x1,x2)/viewport.width*100);
+    const top=bound(Math.min(y1,y2)/viewport.height*100),bottom=bound(Math.max(y1,y2)/viewport.height*100);
+    if(left>=right || top>=bottom)continue;
+    // Some CJK PDFs store one link rectangle per glyph. Keep one hit target across a line of linked text.
+    const prior=boxes.at(-1);
+    if(prior && prior.url===url && Math.abs(prior.top-top)<.12 && Math.abs(prior.bottom-bottom)<.12 && left<=prior.right+.25 && right>=prior.left-.25){
+      prior.left=Math.min(prior.left,left);prior.right=Math.max(prior.right,right);
+    }else boxes.push({url,left,right,top,bottom});
+  }
+  for(const {url,left,right,top,bottom} of boxes){
+    const link=el("a");link.className="pdf-link";link.href=url;link.target="_blank";link.rel="noopener noreferrer";
+    link.title=url;link.setAttribute("aria-label","打开引用 "+url);
+    Object.assign(link.style,{left:left+"%",top:top+"%",width:(right-left)+"%",height:(bottom-top)+"%"});
+    page.append(link);
+  }
 }
 export function officeView(view,file) {
   let disposed=false,task,job,observer,fitWord,number=1,total=1;
@@ -116,7 +139,17 @@ export function officeView(view,file) {
         (async()=>{const page=await pdf.getPage(target);if(disposed||number!==target)return;
           const canvas=el("canvas"),viewport=page.getViewport({scale:1.65});canvas.className="pdf-sheet";canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
           canvas.setAttribute("aria-label","PDF 第 "+target+" 页");canvas.setAttribute("role","img");
-          pageHost.replaceChildren(canvas);job=page.render({canvas,viewport});await job.promise;
+          const frame=el("div"),text=el("details");frame.className="pdf-page";text.className="pdf-text";
+          frame.append(canvas);text.append(el("summary","查看本页文字"));
+          text.ontoggle=async()=>{if(!text.open || text.childElementCount>1)return;
+            const copy=el("p","正在读取文字…");text.append(copy);
+            try{const content=await page.getTextContent();
+              copy.textContent=content.items.filter(i=>typeof i.str==="string").map(i=>i.str+(i.hasEOL?"\n":"")).join("");
+            }catch{copy.textContent="本页文字读取失败。";}
+          };
+          pageHost.replaceChildren(frame,text);job=page.render({canvas,viewport});
+          const [,annotations]=await Promise.all([job.promise,page.getAnnotations({intent:"display"}).catch(()=>[])]);
+          if(!disposed && frame.isConnected)pdfLinks(frame,viewport,annotations);
         })().catch(e=>{if(e.name!=="RenderingCancelledException" && target===number)fail();});
       });
     })().catch(fail);
