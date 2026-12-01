@@ -42,7 +42,7 @@ async function localUpstream(request) {
 }
 before(async () => {
   const {config} = ts.parseConfigFileTextToJson("wrangler.jsonc", await readFile(new URL("../wrangler.jsonc",import.meta.url),"utf8"));
-  const bundle = await build({absWorkingDir:root, entryPoints:["test/research-runtime.mjs"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false});
+  const bundle = await build({absWorkingDir:root, entryPoints:["test/research-runtime.mjs"],external:["cloudflare:workers"],bundle:true,keepNames:true,format:"esm",write:false});
   runtime = new Miniflare(convertV4MiniflareOptions({
     host:"127.0.0.1", port:0, modules:true, script:bundle.outputFiles[0].text, cf:{country:"SG"},
     compatibilityDate:config.compatibility_date, compatibilityFlags:config.compatibility_flags,
@@ -533,6 +533,7 @@ test("inline chart preserves interaction across stream chunks, expands, replays 
   await page.getByText("正在生成图形…").waitFor();assert.equal(await page.locator(".inline-frame").count(),0);
   await page.evaluate(s=>window.chunk({response:s}),fence+"\n\n");
   const fig=page.locator("figure.inline-visual"),chart=fig.frameLocator("iframe").frameLocator("iframe");
+  await page.waitForFunction(()=>parseInt(document.querySelector("iframe.inline-frame")?.style.height)>150);
   await chart.getByRole("button",{name:"甲"}).click();await chart.locator("#plot").focus();await page.keyboard.press("End");
   assert.match(await chart.locator("#value").innerText(),/四.*乙 4/);
   await page.evaluate(()=>window.chunk({response:"数据之后的说明。"}));await page.getByText("数据之后的说明。").waitFor();

@@ -2,7 +2,7 @@
 // Its srcdoc inherits frame-src 'none' from the shell, including on navigation.
 // Skip pointer capture by decorative, rotated or overlapping boxes in generated diagrams.
 const decorative = '<style>:where([aria-hidden="true"]:not(a,button,input,select,textarea,canvas,[tabindex],[role],[contenteditable],[onclick]):not(:has(a,button,input,select,textarea,canvas,[tabindex],[role],[contenteditable],[onclick]))){pointer-events:none}</style>';
-function measureContent() {
+const measure=decorative+`<script>(()=>{
   let last=0, frame=0;
   function update(){
     cancelAnimationFrame(frame);
@@ -16,8 +16,7 @@ function measureContent() {
   }
   new ResizeObserver(update).observe(document.body);
   addEventListener("load",update);document.fonts?.ready.then(update);update();
-}
-const measure=decorative+"<script>("+measureContent.toString()+")();</script>";
+})();</script>`;
 const shell = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block;overflow:hidden}</style>
