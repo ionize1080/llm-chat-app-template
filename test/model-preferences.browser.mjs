@@ -370,6 +370,16 @@ test("mobile navigation contains focus and returns it to its opener", async () =
   await page.locator("#account-dialog .dialog-close").click();
   assert.equal(await focused(), "menu");
   assert.equal(await menu.getAttribute("aria-expanded"), "false");
+  await page.locator("#input").fill("手机草稿");
+  await menu.click();
+  await page.locator("#new-chat").click();
+  await page.locator("#confirm-dialog[open]").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#confirm-dialog").waitFor({state:"hidden"});
+  assert.equal(await menu.getAttribute("aria-expanded"), "true");
+  assert.equal(await focused(), "new-chat");
+  await page.keyboard.press("Escape");
+  assert.equal(await focused(), "menu");
 });
 
 test("model search field stays in place when filters empty the list", async () => {

@@ -1051,7 +1051,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (!document.querySelector("dialog[open]")) void startConversation();
   }
-  if (e.key === "Escape") sidebar(false);
+  if (e.key === "Escape" && !document.querySelector("dialog[open]")) sidebar(false);
 });
 document
   .querySelectorAll(".dialog-close")
