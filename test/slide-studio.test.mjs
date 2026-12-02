@@ -7,7 +7,23 @@ import {museumArt} from "../src/museum-art.mjs";
 import {museumObject,withSlideType} from "../src/slide-design.mjs";
 import {originAsset} from "../src/slide-origin.mjs";
 import {deckFonts} from "../src/slide-fonts.mjs";
-import {vectorSpec} from "../src/slide-vector.mjs";
+import {vectorBackdrop,vectorSpec} from "../src/slide-vector.mjs";
+test("binomial probabilities remain legible when TeX operators touch numerical values",()=>{
+  const source=String.raw`# 检验
+## 检验
+$$p=2\sum_{k=7}^{12}\frac{\binom{12}{k}}{2^{12}}=\frac{2\times1586}{4096}\approx0.774$$`;
+  const line=slides(source)[0].items[0].text;
+  assert.match(line,/Σ.*C\(12,k\).*2¹².*2×1586.*≈0\.774/);
+  assert.doesNotMatch(line,/\\|\$\$/);
+});
+test("film diagrams retain low-key lighting and legible light text on the intended field",()=>{
+  const d={ink:"202328",paper:"FFFFFF"};
+  const source={caption:"镜头",shapes:[{type:"text",text:"6 s",x:20,y:20,fill:"#EDE6D8"}]};
+  assert.equal(vectorBackdrop(vectorSpec(source),d),d.ink);
+  assert.equal(vectorBackdrop(vectorSpec({...source,background:"#162536"}),d),"162536");
+  source.shapes.unshift({type:"rect",x:0,y:0,w:160,h:100,fill:"#20272E"});
+  assert.equal(vectorBackdrop(vectorSpec(source),d),null);
+});
 
 test("authored curves, theme and click groups survive native PowerPoint export",async()=>{
   const art={caption:"构图研究",shapes:[

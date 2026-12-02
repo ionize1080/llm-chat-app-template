@@ -319,7 +319,8 @@ function modelDecision(env,model,remote,settings,signal,deadline,onUsage){
     }
     try{return parse(result);}catch{
       messages.push({role:"assistant",content:result.slice(0,32000)},{role:"user",content:"Return the same decision as valid JSON matching the requested schema, without surrounding prose."});
-      return parse(await invoke());
+      const repaired=await invoke();
+      try{return parse(repaired);}catch{throw jobError("模型返回的审阅结果不是有效 JSON。",502);}
     }
   };
 }

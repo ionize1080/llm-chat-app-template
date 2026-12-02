@@ -8,6 +8,16 @@ const source="# Compare\n\n## Compare\n\nA brief.\n\n## Findings\n\nThe estimate
 const file=s=>"~~~~veaix-pptx filename=\"Findings.pptx\"\n"+s+"\n~~~~";
 const input={format:"pptx",vision:true,messages:[{role:"user",content:"恰好两页。"}]};
 const signal=new AbortController().signal;
+test("a local correction can preserve a complex page, while ambiguous changes keep the source",async()=>{
+  const cursor={evidence:[]};
+  const result=await reviewDeckBatch({},{...input,vision:false},cursor,file(source),{decide:async()=>({repairs:[
+    {section:1,edits:[{before:"is preliminary",after:"has uncertainty"}]},
+    {section:0,edits:[{before:"absent words",after:"wrong"}]}
+  ]})},signal);
+  assert.match(result.answer,/has uncertainty/);
+  assert.doesNotMatch(result.answer,/wrong/);
+  assert.equal(cursor.qa.deferred,1);
+});
 test("explicit per-slide notes requests report the exact missing pages and reject incomplete repairs",async()=>{
   const question="每一页都要有一句台上讲解用的演讲者备注，注明数据来源。";
   assert(requestsNotesOnEverySlide(question));

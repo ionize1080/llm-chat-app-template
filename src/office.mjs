@@ -91,8 +91,8 @@ function slideMath(text){
     }
     value=value
       .replace(/\\(?:text|mathrm|operatorname)\{([^{}]*)\}/g,"$1")
-      .replace(/\\(approx|times|cdot|leq?|geq?|pm|neq|pi|quad|qquad)\b/g,(_,k)=>({approx:"≈",times:"×",cdot:"·",le:"≤",leq:"≤",ge:"≥",geq:"≥",pm:"±",neq:"≠",pi:"π",quad:"  ",qquad:"   "})[k])
-      .replace(/\\%/g,"%").replace(/\\[,;:!]/g," ").replace(/\^\{?2\}?/g,"²").replace(/\^\{?3\}?/g,"³");
+      .replace(/\\(approx|times|cdot|leq?|geq?|pm|neq|pi|quad|qquad)(?![a-zA-Z])/g,(_,k)=>({approx:"≈",times:"×",cdot:"·",le:"≤",leq:"≤",ge:"≥",geq:"≥",pm:"±",neq:"≠",pi:"π",quad:"  ",qquad:"   "})[k])
+      .replace(/\\%/g,"%").replace(/\\[,;:!]/g," ").replace(/\^([+-]?\d+)/g,(_,n)=>Array.from(n,c=>"⁰¹²³⁴⁵⁶⁷⁸⁹"[Number(c)] || (c==="-"?"⁻":"⁺")).join(""));
     return /\\[a-zA-Z]|[{}]/.test(value)?original:value;
   });
 }
@@ -290,7 +290,7 @@ export function slideGeometry(page,index){
   if(cover && page.coverFeature && !page.items.some(b=>b.kind==="table")){
     const feature=page.coverFeature;
     const frames=coverFrames(coverComposition(feature,design.kind,page.coverMode)),{copy,panel}=frames;
-    const rest=page.items.filter(b=>b!==feature);
+    const rest=page.items.filter(b=>b!==feature && !(feature.kind==="letterpress" && b.text===feature.text));
     return {cover,...frames,scale:1,feature,items:[...column(rest,copy.x,copy.y,copy.w,copy.h),...(feature.kind==="vector"?[{block:feature,x:panel.x+.34,y:panel.y+.28,w:panel.w-.68,h:panel.h-.98,fontSize:18}]:[])]};
   }
   const visual=page.items.filter(b=>b.kind==="art" || b.kind==="vector");
@@ -444,7 +444,7 @@ export async function presentation(content, Library, ZipLibrary,loadArtwork=fetc
         }
       }else if(b.kind==="vector"){
         const imageHeight=Math.max(.3,box.h-.57);
-        drawSlideVector(slide,doc,b.vector,{...box,h:imageHeight},d,s=>stepName(page.motion?.build?step+s.step:0,s.name));
+        drawSlideVector(slide,doc,b.vector,{...box,h:imageHeight},d,s=>stepName(page.motion?.build?step+s.step:0,s.name),cover?d.tint:d.paper);
         tx(b.vector.caption,{x:box.x,y:box.y+imageHeight+.10,w:box.w,h:.40,fontSize:13,color:d.ink,align:"center"});
       }else if(b.kind==="stat"){
         const numberHeight=Math.min(1.28,box.h*.53);

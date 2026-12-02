@@ -31,7 +31,8 @@ function requestedPages(question){
 }
 function nextFile(cursor,qa,files,answer){
   qa.file++;qa.next=0;delete qa.compare;delete cursor.qaOriginal;
-  return {answer,done:qa.file>=files.length,detail:"已复核 "+qa.reviewed+" 页次。"};
+  const deferred=qa.deferred?" "+qa.deferred+" 项修订未能精确匹配，保留相应原页。":"";
+  return {answer,done:qa.file>=files.length,detail:"已复核 "+qa.reviewed+" 页次。"+deferred};
 }
 // Only apply a discretionary rewrite when two independent order-reversed judgments
 // prefer it against the original premium draft using the same evidence.
@@ -51,7 +52,7 @@ async function compareRevisions(env,input,cursor,file,files,answer,services,sign
   for(const reverse of [false,true]){
     const content=JSON.stringify({question,physicalPages:pages.map(p=>p+1),A:alternatives[reverse?1:0],B:alternatives[reverse?0:1]});
     const result=await services.decide(env,compare,content,200,evidence,reverse?[...second,...first]:[...first,...second]);
-    if(!["A","B","tie"].includes(result?.winner))throw Error("版本比较结果不完整。");
+    if(!["A","B","tie"].includes(result?.winner))throw Object.assign(Error("版本比较结果不完整。"),{status:502});
     if(result.winner===(reverse?"A":"B"))votes++;
   }
   if(votes===2)qa.accepted=(qa.accepted||0)+changed.length;
@@ -63,6 +64,16 @@ async function compareRevisions(env,input,cursor,file,files,answer,services,sign
   qa.compare=changed.at(-1)+1;
   if(!candidate.sections.some((s,i)=>i>=qa.compare && s!==original.sections[i]))return nextFile(cursor,qa,files,answer);
   return {answer,done:false,detail:"正在比较原稿与修订页。"};
+}
+function patchSection(original,patch){
+  if(typeof patch.markdown==="string")return patch.markdown.trim();
+  if(!Array.isArray(patch.edits) || !patch.edits.length || patch.edits.length>12)return null;
+  let text=original;
+  for(const edit of patch.edits){
+    if(!edit || typeof edit.before!=="string" || !edit.before || typeof edit.after!=="string" || !text.includes(edit.before) || text.indexOf(edit.before)!==text.lastIndexOf(edit.before))return null;
+    text=text.replace(edit.before,()=>edit.after);
+  }
+  return text;
 }
 export async function reviewDeckBatch(env,input,cursor,answer,services,signal){
   const files=filesIn(answer,false,input.format).filter(f=>f.format==="pptx");
@@ -97,23 +108,28 @@ export async function reviewDeckBatch(env,input,cursor,answer,services,signal){
   const slidesInBatch=[...indicesSet].map(section=>({section,markdown:sections[section]}));
   const images=input.vision && services.renderSlides?await services.renderSlides(env,file.content,indices,signal,input.cn):[];
   const designReview=" Preserve the deck's design direction, veaix-motion comments, editable veaix-vector and veaix-stat blocks and real museum object links. Check plate attribution, original versus interpreted drawing, excerpt fidelity, reading order and whether animation reveals the evidence in a meaningful sequence. Identify a missing illustration or an unreadable drawing in the actual rendered slide.";
-  const review=await services.decide(env,reviewPrompt+designReview+" "+qualityReview,JSON.stringify({question,artDirection:cursor.artDirection,title:file.title,
+  const editGuide=' Prefer compact repairs using {"section":0,"edits":[{"before":"exact unique source text","after":"replacement"}]} for dense or vector pages. Copy the section id supplied with the markdown. Keep other content intact.';
+  const review=await services.decide(env,reviewPrompt+designReview+editGuide+" "+qualityReview,JSON.stringify({question,artDirection:cursor.artDirection,title:file.title,
     physicalPages:deck.length,titles:deck.map(s=>s.title),pageNumbers:indices.map(i=>i+1),slides:slidesInBatch,verification:!!queued}),1200,evidence,images);
-  if(!Array.isArray(review?.repairs))throw Error("幻灯片复核结果不完整。");
+  if(!Array.isArray(review?.repairs))throw Object.assign(Error("幻灯片复核结果不完整。"),{status:502});
   const changed=new Set();
   for(const patch of review.repairs){
-    if(!indicesSet.has(patch?.section) || changed.has(patch.section) || typeof patch.markdown!=="string")throw Error("复核返回的页码无效。");
-    const content=patch.markdown.trim();
-    if(!/^##\s+\S/.test(content) || content.length>32000 || sectionsOf(content).sections.length!==1)throw Error("修订页格式不完整。");
+    const content=indicesSet.has(patch?.section) && !changed.has(patch.section)?patchSection(sections[patch.section],patch):null;
+    if(!content || !/^##\s+\S/.test(content) || content.length>32000 || sectionsOf(content).sections.length!==1){
+      qa.deferred=(qa.deferred||0)+1;continue;
+    }
     if(sections[patch.section]===content)continue;
     sections[patch.section]=content;changed.add(patch.section);
   }
   if(changed.size){
     const content=intro+sections.join("\n\n");
     const revised=slides(content);
-    if(revised.length!==deck.length || revised.some((p,i)=>p.section!==deck[i].section))throw Error("修订使分页发生变化，需重新复核。");
-    if(input.cn && !(await services.moderate(env,[{role:"user",content}])))throw Object.assign(Error("修订内容未通过检查。"),{status:400});
-    answer=replaceDeck(answer,file,content);qa.repaired+=changed.size;
+    if(revised.length!==deck.length || revised.some((p,i)=>p.section!==deck[i].section)){
+      qa.deferred=(qa.deferred||0)+changed.size;changed.clear();
+    }else{
+      if(input.cn && !(await services.moderate(env,[{role:"user",content}])))throw Object.assign(Error("修订内容未通过检查。"),{status:400});
+      answer=replaceDeck(answer,file,content);qa.repaired+=changed.size;
+    }
   }
   qa.reviewed+=indices.length;qa.visual+=images.length;
   if(queued)qa.verify=qa.verify.slice(indices.length);

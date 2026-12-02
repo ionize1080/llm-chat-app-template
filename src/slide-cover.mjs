@@ -4,7 +4,9 @@ export function coverFeature(pages){
   if(authored)return authored;
   const blocks=pages.slice(1).flatMap(p=>p.items),preferred=first.design.kind==="gallery"?["art","vector","quote","chart"]:first.design.kind==="folio"?["quote","art","vector","chart"]:["chart","vector","stat","art","quote"];
   for(const kind of preferred){const block=blocks.find(b=>b.kind===kind);if(block)return block;}
-  return {kind:"letterpress",text:first.title};
+  const opener=first.items.find(b=>b.kind==="paragraph" && b.text && b.text!==first.title);
+  const chapter=pages.slice(1).find(p=>p.title && p.title!==first.title);
+  return {kind:"letterpress",text:opener?.text||chapter?.title||first.title};
 }
 export function coverComposition(feature,kind,authored){
   if(authored)return authored;

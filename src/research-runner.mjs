@@ -199,6 +199,7 @@ export async function researchUnit(env,id,generation,index,services,executor="cl
         .bind(JSON.stringify(progress),now(),...args)]);
       guard(changed[1]);return true;
     }
+    if(cursor.phase==="qa")console.warn({event:"slide_review_interrupted",type:err.name,code:err.status||0,cause:["演示文稿结构修订未完成。","页面截图暂时不可用，已保留演示稿。","版本比较结果不完整。","幻灯片复核结果不完整。","模型返回的审阅结果不是有效 JSON。"].includes(err.message)?err.message:"unclassified"});
     const error=services.failure(err);
     const message=err.status ? error.message : cursor.phase==="qa"?"演示文稿复核中断，原稿已保存，可继续复核。":cursor.phase==="synthesis"?"报告生成中断，可以从已保存的正文继续。":"研究中断，可以从上一个步骤继续。";
     await stopJob(db,row,"interrupted",message);return false;

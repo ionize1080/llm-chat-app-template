@@ -21,8 +21,9 @@ export async function originSlideImages(env,content,indices,signal,loadArt){
   if(bytes.length>4500000)throw unavailable();
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
   const ticket=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO slide_render_tickets(id,digest,expires) VALUES(?,?,?)").bind(ticket,digest,Date.now()+180000).run();
-  for(let attempt=0;attempt<7;attempt++){
+  // A small Oracle instance renders one batch at a time. Keep the same ticket while it is queued.
+  await env.DB.prepare("INSERT INTO slide_render_tickets(id,digest,expires) VALUES(?,?,?)").bind(ticket,digest,Date.now()+480000).run();
+  for(let attempt=0;attempt<26;attempt++){
     signal.throwIfAborted();
     const response=await fetch(origin,{method:"POST",headers:{"Content-Type":"application/json","User-Agent":"VEAIX-Slide-Renderer/1.0","X-Slide-Ticket":ticket},body,redirect:"manual",signal});
     if(response.status===429){

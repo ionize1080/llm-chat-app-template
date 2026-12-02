@@ -22,7 +22,7 @@ export function vectorSpec(input){
   const shapes=[];
   for(const s of input.shapes){
     if(!s || !["path","rect","ellipse","text"].includes(s.type))return null;
-    const style={fill:paint(s.fill,s.type==="path"?"none":"accent"),stroke:paint(s.stroke,s.type==="path"?"ink":"none"),
+    const style={fill:paint(s.fill??(s.type==="text"?s.color:null),s.type==="path"?"none":s.type==="text"?"ink":"accent"),stroke:paint(s.stroke,s.type==="path"?"ink":"none"),
       weight:finite(s.weight,8)?Math.max(.5,s.weight):1.75,step:Number.isInteger(s.step)&&s.step>=1&&s.step<=6?s.step:0,name:typeof s.name==="string"?s.name.slice(0,80):s.type};
     if(s.type==="path"){
       const commands=parsePath(s.d);if(!commands)return null;
@@ -36,12 +36,31 @@ export function vectorSpec(input){
     if(!(w>0 && h>0) || !finite(w,extent.w-s.x+.00001)||!finite(h,extent.h-s.y+.00001))return null;
     shapes.push({type:s.type,x:s.x,y:s.y,w,h,text:s.text,size,...style});
   }
-  return {caption:input.caption.trim().slice(0,220),shapes};
+  const background=paint(input.background,null);
+  return {caption:input.caption.trim().slice(0,220),shapes,...(background?{background}:{})};
 }
 function resolve(paint,design){return paint==="none"?null:paint.startsWith("#")?paint.slice(1):design[paint];}
-export function drawSlideVector(slide,doc,vector,box,design,nameFor=shape=>shape.name){
+function luminance(rgb){
+  const channels=rgb.match(/../g).map(v=>parseInt(v,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+  return .2126*channels[0]+.7152*channels[1]+.0722*channels[2];
+}
+export function vectorBackdrop(vector,design,surface=design.paper){
+  if(vector.background)return resolve(vector.background,design);
+  if(vector.shapes.some(s=>s.type==="rect" && s.w>extent.w*.8 && s.h>extent.h*.3 && s.fill!=="none"))return null;
+  const labels=vector.shapes.filter(s=>s.type==="text").map(s=>resolve(s.fill,design)).filter(Boolean);
+  if(!labels.length)return null;
+  const readable=(color,background)=>{
+    const a=luminance(color),b=luminance(background);
+    return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5;
+  };
+  const count=bg=>labels.filter(color=>readable(color,bg)).length;
+  return count(surface)<labels.length/2 && count(design.ink)>labels.length/2?design.ink:null;
+}
+export function drawSlideVector(slide,doc,vector,box,design,nameFor=shape=>shape.name,surface=design.paper){
   const scale=Math.min(box.w/extent.w,box.h/extent.h);
   const left=box.x+(box.w-extent.w*scale)/2,top=box.y+(box.h-extent.h*scale)/2;
+  const backdrop=vectorBackdrop(vector,design,surface);
+  if(backdrop)slide.addShape(doc.ShapeType.rect,{x:left,y:top,w:extent.w*scale,h:extent.h*scale,line:{transparency:100},fill:{color:backdrop},objectName:"Figure background"});
   for(const shape of vector.shapes){
     const {type}=shape,fill=resolve(shape.fill,design),stroke=resolve(shape.stroke,design);
     const style={objectName:nameFor(shape),line:stroke?{color:stroke,width:shape.weight}:{transparency:100},...(fill?{fill:{color:fill}}:{})};
