@@ -1,6 +1,7 @@
 import {renderMathHTML} from "./math-markdown.mjs";
 import {chartFigure,columnFractions} from "./office-figures.mjs";
 import {openDeck} from "./pptx-file.mjs";
+import {startSlideShow} from "./slide-show.mjs";
 import { blocks, slides, slideGeometry, documentFile, safeLink } from "./office.mjs";
 import { calculatedSheets, workbookSheets } from "./workbook.mjs";
 import { pdfFile } from "./pdf-output.mjs";
@@ -74,7 +75,7 @@ export function officeView(view,file) {
     nav.onkeydown=e=>{if(e.target===zoom)return;if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();go(e.key==="ArrowLeft"?-1:1);}};
     state();draw();
   }
-  let deckViewer;
+  let deckViewer,closeShow;
   if(file.format==="pptx" && !file.draft){
     const sheet=el("div");sheet.className="binary-slide positioned-slide";pageHost.append(sheet);
     const loading=el("p","正在读取 PowerPoint 文件…");pageHost.prepend(loading);prev.disabled=next.disabled=true;
@@ -83,6 +84,8 @@ export function officeView(view,file) {
       if(disposed){viewer.destroy();return;}
       deckViewer=viewer;total=viewer.slideCount;loading.remove();
       const deck=slides(file.content),notes=el("details");notes.className="slide-notes";pageHost.append(notes);
+      const play=el("button","放映");play.type="button";play.title="从当前页放映，使用方向键翻页";
+      play.onclick=()=>{closeShow?.();closeShow=startSlideShow(file.content,deck,number-1,play);};nav.append(play);
       let revision=0;
       pager(async()=>{
         const token=++revision;
@@ -98,11 +101,14 @@ export function officeView(view,file) {
       const page=deck[number-1];if(!page)return;
       const section=el("section"),layout=slideGeometry(page,number-1);
       section.className="preview-slide positioned-slide"+(layout.cover?" slide-cover":"");
+      const design=page.design;
+      section.style.backgroundColor="#"+(layout.cover?design.cover:design.paper);
+      section.style.color=layout.cover?"white":"#"+design.ink;section.style.fontFamily=design.body;
       function place(element,{x,y,w,h,fontSize}){
         Object.assign(element.style,{left:x/13.33333*100+"%",top:y/7.5*100+"%",width:w/13.33333*100+"%",height:h/7.5*100+"%",fontSize:fontSize/9.6+"cqw"});
         section.append(element);return element;
       }
-      place(el("h2",page.title),layout.title).className="slide-title";
+      const title=place(el("h2",page.title),layout.title);title.className="slide-title";title.style.fontFamily=design.head;
       if(layout.milestones){
         const marks=layout.milestones;
         const line=place(el("div"),{x:marks[0].x+.22,y:marks[0].y+.22,w:marks.at(-1).x-marks[0].x,h:.025,fontSize:1});line.style.background="#90aba1";
@@ -189,5 +195,5 @@ export function officeView(view,file) {
     nav.hidden=true; const article=el("article");article.className="preview-document";
     article.append(...blocks(file.content).map(displayBlock));pageHost.replaceChildren(article);
   }
-  return ()=>{disposed=true;deckViewer?.destroy();observer?.disconnect();job?.cancel();task?.destroy().catch(()=>{});};
+  return ()=>{disposed=true;closeShow?.();deckViewer?.destroy();observer?.disconnect();job?.cancel();task?.destroy().catch(()=>{});};
 }

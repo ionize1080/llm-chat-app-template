@@ -20,7 +20,7 @@ export async function acquireBrowser(binding,signal){
 
 // The browser only sees our packaged renderer and the current report. Resolve
 // assets from this exact Worker version, even on a preview deployment.
-export async function renderSlides(env,content,indices,signal){
+export async function renderSlides(env,content,indices,signal,loadArtwork){
   signal.throwIfAborted();
   const browser=await acquireBrowser(env.SLIDES_BROWSER,signal);
   const close=()=>browser.close().catch(()=>{});
@@ -30,15 +30,21 @@ export async function renderSlides(env,content,indices,signal){
     const page=await browser.newPage();
     await page.setViewport({width:1088,height:612,deviceScaleFactor:1});
     const origin="https://slides.veaix.invalid",entry=origin+"/render";
-    const assets=new Set(["/vendor/pptx-viewer.mjs","/vendor/deck-render.mjs","/office/pptxgen.bundle.js"]);
+    const assets=new Set(["/vendor/pptx-viewer.mjs","/vendor/deck-render.mjs","/office/pptxgen.bundle.js","/vendor/slide-fonts.css","/vendor/pdf-Regular.otf","/vendor/pdf-Bold.otf"]);
     await page.setRequestInterception(true);
     page.on("request",async request=>{
       try{
         const url=new URL(request.url());
         if(request.url()===entry)return await request.respond({status:200,contentType:"text/html; charset=utf-8",body:'<!doctype html><meta charset="utf-8"><style>*{box-sizing:border-box}html,body,#page{width:100%;height:100%;margin:0;overflow:hidden;background:white}</style><div id="page"></div>'});
-        if(url.origin!==origin || !assets.has(url.pathname))return await request.abort();
+        const art=url.origin===origin && /^\/api\/slide-art\/met\/([1-9]\d{0,7})$/.exec(url.pathname);
+        if(art && loadArtwork){
+          const result=await loadArtwork(art[1]);
+          return await request.respond({status:result.status,contentType:"application/json",body:await result.text()});
+        }
+        if(url.origin!==origin || !assets.has(url.pathname) && !/^\/vendor\/slide-serif\/noto-serif-sc-[a-z0-9-]+\.woff2$/.test(url.pathname))return await request.abort();
         const result=await env.ASSETS.fetch(new Request("https://llm.veaix.com"+url.pathname));
-        await request.respond({status:result.status,contentType:"text/javascript",body:new Uint8Array(await result.arrayBuffer())});
+        const type=url.pathname.endsWith(".css")?"text/css":url.pathname.endsWith(".woff2")?"font/woff2":url.pathname.endsWith(".otf")?"font/otf":"text/javascript";
+        await request.respond({status:result.status,contentType:type,body:new Uint8Array(await result.arrayBuffer())});
       }catch{await request.abort().catch(()=>{});}
     });
     await page.goto(entry,{waitUntil:"domcontentloaded"});

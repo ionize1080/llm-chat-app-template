@@ -17,6 +17,7 @@ import { applyEffort, effortLevels } from "./effort.mjs";
 import { manageConnections, connectionCards, resolveConnection } from "./connections.mjs";
 import { fileInstructions, requestedFormat } from "./file-format.mjs";
 import { previewShell } from "./preview.mjs";
+import { museumArt } from "./museum-art.mjs";
 import { harnessRequest } from "./research-harness.mjs";
 import { sourceCards } from "./research.mjs";
 import { activeResearch } from "./research-config.mjs";
@@ -182,6 +183,14 @@ async function moderate(env, messages) {
   });
   return cleanAnswer(extractText(result)).trim() === "ALLOW";
 }
+async function slideArtwork(env,id,cn,signal){
+  const result=await museumArt(id,{cache:globalThis.caches?.default,signal});
+  if(result.ok && cn){
+    const work=await result.clone().json();
+    if(!(await moderate(env,[{role:"user",content:work.title,image:work.data}])))return json({error:REFUSAL},403);
+  }
+  return new Response(result.body,{status:result.status,headers:{"Content-Type":"application/json","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+}
 function params(model, messages, cn, stream, sources = [], effort, format, searchGuide, draft) {
   const p = {
     messages: [
@@ -320,9 +329,9 @@ async function researchRoute(env,input,owner,signal){
 }
 export const researchServices={
   moderate,failure:publicFailure,
-  async renderSlides(env,content,indices,signal){
+  async renderSlides(env,content,indices,signal,cn){
     const {renderSlides}=await import("./render-slides.mjs");
-    return renderSlides(env,content,indices,signal);
+    return renderSlides(env,content,indices,signal,id=>slideArtwork(env,id,cn,signal));
   },
   async decision(env,input,owner,signal,deadline,onUsage){
     const {model,remote}=await researchRoute(env,input,owner,signal);
@@ -576,6 +585,12 @@ export default {
         return json({expires:pass.expires},200,{"Set-Cookie":pass.cookie});
       }
       const user = await session(request, env);
+      const art=path.match(/^\/api\/slide-art\/met\/([1-9]\d{0,7})$/);
+      if(art && request.method==="GET"){
+        if(!user && !(await guestExpiry(request,env)))return json({error:"请验证访客身份或登录后查看馆藏图片。"},403);
+        await rate(env.RATE,"museum:"+ip);
+        return await slideArtwork(env,art[1],isCN(request),request.signal);
+      }
       if(path==="/api/documents/pdf" && request.method==="POST"){
         if(!user && !(await guestExpiry(request,env)))return json({error:"请验证访客身份或登录后生成公式 PDF。"},403);
         await rate(env.RATE,"print:"+ip);

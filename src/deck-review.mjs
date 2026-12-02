@@ -40,7 +40,7 @@ async function compareRevisions(env,input,cursor,file,files,answer,services,sign
   if(!changed.length)return nextFile(cursor,qa,files,answer);
   const pages=slides(file.content).flatMap((s,i)=>changed.includes(s.section)?[i]:[]);
   const visual=input.vision && services.renderSlides;
-  const images=visual?await services.renderSlides(env,[cursor.qaOriginal,file.content],pages,signal):[];
+  const images=visual?await services.renderSlides(env,[cursor.qaOriginal,file.content],pages,signal,input.cn):[];
   if(visual && images.length!==pages.length*2)throw Error("演示文稿版本对照缺少页面图像。");
   const first=images.slice(0,pages.length),second=images.slice(pages.length);
   const question=input.messages.at(-1).content.split("<uploaded_document")[0];
@@ -94,8 +94,9 @@ export async function reviewDeckBatch(env,input,cursor,answer,services,signal){
   const indices=queued?queued.slice(0,4):Array.from({length:Math.min(4,deck.length-qa.next)},(_,i)=>qa.next+i);
   const indicesSet=new Set(indices.map(i=>deck[i].section));
   const slidesInBatch=[...indicesSet].map(section=>({section,markdown:sections[section]}));
-  const images=input.vision && services.renderSlides?await services.renderSlides(env,file.content,indices,signal):[];
-  const review=await services.decide(env,reviewPrompt,JSON.stringify({question,title:file.title,
+  const images=input.vision && services.renderSlides?await services.renderSlides(env,file.content,indices,signal,input.cn):[];
+  const designReview=" Preserve the deck's design direction, veaix-motion comments, editable veaix-vector and veaix-stat blocks and real museum object links. Check plate attribution, original versus interpreted drawing, excerpt fidelity, reading order and whether animation reveals the evidence in a meaningful sequence. Identify a missing illustration or an unreadable drawing in the actual rendered slide.";
+  const review=await services.decide(env,reviewPrompt+designReview,JSON.stringify({question,title:file.title,
     physicalPages:deck.length,titles:deck.map(s=>s.title),pageNumbers:indices.map(i=>i+1),slides:slidesInBatch,verification:!!queued}),1200,evidence,images);
   if(!Array.isArray(review?.repairs))throw Error("幻灯片复核结果不完整。");
   const changed=new Set();
@@ -119,7 +120,7 @@ export async function reviewDeckBatch(env,input,cursor,answer,services,signal){
   if(changed.size){
     const affected=deck.flatMap((p,i)=>changed.has(p.section)?[i]:[]);
     if(!queued)qa.verify=affected;
-    else if(images.length)await services.renderSlides(env,filesIn(answer,false,input.format).filter(f=>f.format==="pptx")[qa.file].content,affected,signal);
+    else if(images.length)await services.renderSlides(env,filesIn(answer,false,input.format).filter(f=>f.format==="pptx")[qa.file].content,affected,signal,input.cn);
   }
   if(qa.next>=deck.length && !qa.verify?.length){
     const finalFile=filesIn(answer,false,input.format).filter(f=>f.format==="pptx")[qa.file];

@@ -682,6 +682,24 @@ test("each PDF page exposes its own citation target and selectable Chinese text"
   await view.locator(".pdf-text p").filter({hasText:"第二份文档"}).waitFor();
 });
 
+test("PowerPoint slide show reveals individual objects, steps back, shows notes and exits into the full preview",async()=>{
+  await visit(page);await login(page);
+  const content="# 演示实验\n<!-- veaix-design: folio mulberry book -->\n## 演示实验\n简介\n## 比较\n<!-- veaix-motion: fade by-item -->\n已知事实\n\n等待揭晓的解释\n\n> Notes: 说明两个证据的关系。";
+  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-pptx\n"+content+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await page.locator("#input").fill("生成可编辑的 PPT");await page.locator("#input").press("Enter");
+  const preview=page.locator("#canvas-panel");await preview.getByRole("button",{name:"放映",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"幻灯片放映"}),stage=dialog.locator(".show-stage");
+  await dialog.getByRole("button",{name:"下一步"}).click();
+  await stage.getByText("已知事实",{exact:true}).waitFor();
+  assert.equal(await stage.getByText("等待揭晓的解释",{exact:true}).count(),0);
+  await dialog.press("ArrowRight");await stage.getByText("等待揭晓的解释",{exact:true}).waitFor();
+  await dialog.getByRole("button",{name:"讲者备注"}).click();await dialog.getByText("说明两个证据的关系。",{exact:true}).waitFor();
+  await dialog.press("ArrowLeft");await stage.getByText("等待揭晓的解释",{exact:true}).waitFor({state:"hidden"});
+  await dialog.press("Escape");await dialog.waitFor({state:"hidden"});
+  await preview.getByRole("button",{name:"下一页"}).click();
+  await preview.getByText("等待揭晓的解释",{exact:true}).waitFor();
+});
+
 test("the PowerPoint preview table measures the same size as the real PPTX drawing frame",async()=>{
   await visit(page);await login(page);
   const content="# 阅读实验\n\n## 对照表\n\n| 组别 | 天数 | 结果 |\n|---|---|---|\n| 甲 | 3 | 通过 |\n| 乙 | 5 | 通过 |";

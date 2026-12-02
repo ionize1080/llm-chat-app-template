@@ -39,6 +39,7 @@
     "@aiden0z/pptx-renderer": "1.4.0",
     "@cloudflare/puppeteer": "2.0.1",
     "@embedpdf/fonts-sc": "1.0.0",
+    "@fontsource-variable/noto-serif-sc": "5.3.1",
     "agents": "0.34.1",
     "docx": "9.16.2",
     "docx-preview": "0.4.1",

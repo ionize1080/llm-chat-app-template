@@ -25,6 +25,16 @@ await fs.copyFile("node_modules/docx-preview/LICENSE","public/vendor/LICENSE-doc
 await fs.copyFile("node_modules/pdfmake/build/pdfmake.min.js","public/vendor/pdfmake.min.js");
 for (const weight of ["Regular","Bold"]) await fs.copyFile("node_modules/@embedpdf/fonts-sc/fonts/NotoSansHans-"+weight+".otf","public/vendor/pdf-"+weight+".otf");
 await fs.copyFile("node_modules/@embedpdf/fonts-sc/LICENSE","public/vendor/OFL-NotoSansHans.txt");
+const serifRoot="node_modules/@fontsource-variable/noto-serif-sc";
+await fs.cp(serifRoot+"/files","public/vendor/slide-serif",{recursive:true});
+await fs.copyFile(serifRoot+"/LICENSE","public/vendor/OFL-slide-serif.txt");
+const serifCSS=await fs.readFile(serifRoot+"/wght.css","utf8");
+const faces=[["SimSun","Songti SC"],["KaiTi","Kaiti SC"]].map(([face,alternate])=>
+  serifCSS.replaceAll("Noto Serif SC Variable",face).replaceAll("url(./files/",'local("'+face+'"), local("'+alternate+'"), url(./slide-serif/'));
+for(const [face,alternate] of [["Microsoft YaHei","PingFang SC"],["DengXian","Microsoft YaHei"]]){
+  for(const [weight,file] of [[400,"Regular"],[700,"Bold"]])faces.push('@font-face{font-family:"'+face+'";font-weight:'+weight+';src:local("'+face+(weight===700?' Bold':'')+'"),local("'+alternate+'"),url(./pdf-'+file+'.otf) format("opentype");font-display:swap}');
+}
+await fs.writeFile("public/vendor/slide-fonts.css",faces.join("\n"));
 await fs.copyFile("node_modules/pdfmake/LICENSE","public/vendor/LICENSE-pdfmake.txt");
 await fs.copyFile(
   "node_modules/pdfjs-dist/build/pdf.mjs",

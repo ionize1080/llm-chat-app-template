@@ -9,6 +9,14 @@ export function office() {
   return loading;
 }
 let current;
+let fonts;
+function slideFonts(){
+  if(!fonts)fonts=new Promise(resolve=>{
+    const link=document.createElement("link");link.rel="stylesheet";link.href="/vendor/slide-fonts.css";
+    link.onload=resolve;link.onerror=()=>{fonts=undefined;link.remove();resolve();};document.head.append(link);
+  });
+  return fonts;
+}
 export function pptxFile(content){
   if(current?.content===content)return current.blob;
   const entry={content,blob:office().then(()=>presentation(content,window.PptxGenJS,window.JSZip))};
@@ -17,6 +25,6 @@ export function pptxFile(content){
   return entry.blob;
 }
 export async function openDeck(content,host){
-  const [{PptxViewer,RECOMMENDED_ZIP_LIMITS},blob]=await Promise.all([import("/vendor/pptx-viewer.mjs"),pptxFile(content)]);
+  const [{PptxViewer,RECOMMENDED_ZIP_LIMITS},blob]=await Promise.all([import("/vendor/pptx-viewer.mjs"),pptxFile(content),slideFonts()]);
   return PptxViewer.open(await blob.arrayBuffer(),host,{renderMode:"slide",fitMode:"contain",externalMedia:"block",pdfjs:false,zipLimits:RECOMMENDED_ZIP_LIMITS});
 }
