@@ -342,6 +342,12 @@ export function slideGeometry(page,index){
     return {cover:false,title,scale:1,items:[{block:chart,x:.73,y:1.92,w:side?8.0:11.86,h:4.72,fontSize:15},...column(rest,9.05,2.35,3.48,4.1)],divider:side?8.86:0};
   }
   const tableAt=page.items.findIndex(b=>b.kind==="table");
+  if(!cover && tableAt===0 && page.items.length===1){
+    const block=page.items[0],columns=block.rows[0].length;
+    if(block.rows.length<=6 && columns<=4 && block.rows.flat().every(cell=>lineWidth(plain(cell))<=32)){
+      return {cover,title,scale:1,items:[{block,x:.77,y:2.10,w:Math.min(11.75,2.5+columns*1.95),h:block.rows.length*.64,fontSize:21}]};
+    }
+  }
   if(!cover && headings.length===2 && headings[0]===0 && tableAt>headings[1] && page.items.filter(b=>b.kind==="table").length===1){
     const split=headings[1],top=2.02;
     return {cover,title,scale:.9,items:[...column(page.items.slice(0,split),.77,top,5.55,2),

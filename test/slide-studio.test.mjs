@@ -2,7 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import vm from "node:vm";
-import {slides,presentation} from "../src/office.mjs";
+import {slides,presentation,slideGeometry} from "../src/office.mjs";
+test("a short standalone table has readable projection type and margins",()=>{
+  const page=slides("# 阅读实验\n## 对照表\n|组别|天数|结果|\n|---|---|---|\n|甲|3|通过|\n|乙|5|通过|")[0];
+  const box=slideGeometry(page,0).items[0];
+  assert.equal(box.fontSize,21);assert(box.w<10);assert(box.h>=1.8);
+});
 import {museumArt} from "../src/museum-art.mjs";
 import {museumObject,withSlideType} from "../src/slide-design.mjs";
 import {originAsset} from "../src/slide-origin.mjs";
