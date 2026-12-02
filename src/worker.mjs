@@ -374,7 +374,7 @@ async function startResearch(request,env,b,legacy=false){
 async function chat(request, env, ip, user) {
   await rate(env.RATE, ip);
   const b=await readJSON(request),messages=validMessages(b.messages);
-  const research=b.research===true,intent=searchIntent(messages.at(-1).content);
+  const research=b.research===true,intent=searchIntent(messages.at(-1).content,messages.slice(0,-1));
   if(research && !user)return json({error:"深度研究仅限登录用户使用。"},403);
   if(research && !intent.optOut)return startResearch(request,env,b,b.background!==true);
   const {model,remote}=await selectModel(env,b.model,user?EMAIL:null,request.signal);
@@ -395,7 +395,7 @@ async function chat(request, env, ip, user) {
   const emit = data => writer.write(encoder.encode("data: " + JSON.stringify(data) + "\n\n"));
   const progress = activity => b.searchProgress ? emit({activity}) : Promise.resolve();
   const pump = async () => {
-    let sources = [], searched = false;
+    let sources = [], searched = false, complete=false, clarification="";
     const budget = {batches:maxSearchResults / 5};
     const privateContext = messages.some(m => m.image || m.content.includes("<uploaded_document"));
     const gather = async (terms = "") => {
@@ -407,6 +407,8 @@ async function chat(request, env, ip, user) {
         lookup:privateContext ? "" : terms, requested:!!terms
       });
       searched ||= result.searched;
+      complete ||= !!result.complete;
+      clarification=result.clarification || "";
       sources = normalizeSources([...sources,...result.sources],cn,last.content,maxSearchResults);
       if (cn && sources.length && !(await moderate(env,[{role:"user",content:JSON.stringify(sources)}]))) {
         throw Object.assign(new Error(REFUSAL),{status:400});
@@ -421,10 +423,12 @@ async function chat(request, env, ip, user) {
     try {
       await writer.write(encoder.encode(": connected\n\n"));
       if (intent.explicit || intent.fresh) await gather();
-      if (searched && !sources.length) {
+      if(clarification){
+        await emit({response:clarification});
+      }else if (searched && !sources.length) {
         await emit({response:"这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"});
       } else {
-        await streamSearchTurn({emit,signal,canLookup:() => budget.batches > 0 && sources.length < maxSearchResults,
+        await streamSearchTurn({emit,signal,canLookup:() => !complete && budget.batches > 0 && sources.length < maxSearchResults,
           lookup:async terms => {
             const found = await gather(terms);
             if (!found && !sources.length) throw Object.assign(new Error("这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"),{status:422});
@@ -572,6 +576,14 @@ export default {
         return json({expires:pass.expires},200,{"Set-Cookie":pass.cookie});
       }
       const user = await session(request, env);
+      if(path==="/api/documents/pdf" && request.method==="POST"){
+        if(!user && !(await guestExpiry(request,env)))return json({error:"请验证访客身份或登录后生成公式 PDF。"},403);
+        await rate(env.RATE,"print:"+ip);
+        const {source}=await readJSON(request,1000000);
+        if(typeof source!=="string" || !source.trim() || source.length>240000)return json({error:"文档为空或超出排版长度。"},400);
+        const {printDocument}=await import("./render-document.mjs");
+        return await printDocument(env,source,AbortSignal.any([request.signal,AbortSignal.timeout(90000)]));
+      }
       if (path === "/api/me" && request.method === "GET")
         return json({
           email: user ? EMAIL : null,

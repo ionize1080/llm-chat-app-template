@@ -393,7 +393,10 @@ function render(streaming = false, completed = null, visibleLength) {
           return;
         }
         try {
-          slot.innerHTML = renderMathHTML(parsed.math[index]);
+          const formula=parsed.math[index],key=(formula.display?"D":"I")+formula.tex;
+          const html=prior?.renderedMath?.get(key) ?? renderMathHTML(formula);
+          (node.renderedMath??=new Map()).set(key,html);
+          slot.innerHTML=html;
         } catch {
           slot.textContent = parsed.math[index].tex;
         }
@@ -487,7 +490,7 @@ function render(streaming = false, completed = null, visibleLength) {
         const number = document.createElement("span");
         number.className = "source-number";
         number.textContent = String(i + 1);
-        const engine = { exa: "Exa", linkup: "Linkup", ceramic: "Ceramic" }[source.engine];
+        const engine = { exa: "Exa", linkup: "Linkup", ceramic: "Ceramic",yahoo:"Yahoo Finance",nea:"新加坡国家环境局",openmeteo:"Open-Meteo",invesco:"Invesco",github:"GitHub",frankfurter:"央行参考汇率",gold:"Gold API",usgs:"USGS",crossref:"Crossref",npm:"npm",pypi:"PyPI" }[source.engine];
         const coverage=source.read?"已读正文":source.unavailable?"仅有摘录，正文未能读取":m.research?"搜索摘要":"";
         host.textContent = [new URL(url).hostname,coverage,!source.read&&!source.unavailable?engine:""].filter(Boolean).join(" · ");
         const text = document.createElement("span");

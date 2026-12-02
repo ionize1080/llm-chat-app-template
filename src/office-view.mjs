@@ -1,3 +1,5 @@
+import {renderMathHTML} from "./math-markdown.mjs";
+import {chartFigure,columnFractions} from "./office-figures.mjs";
 import {openDeck} from "./pptx-file.mjs";
 import { blocks, slides, slideGeometry, documentFile, safeLink } from "./office.mjs";
 import { calculatedSheets, workbookSheets } from "./workbook.mjs";
@@ -7,6 +9,7 @@ import { wordPages } from "./word-pages.mjs";
 const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
 function inline(runs) {
   return runs.map(r=>{
+    if(r.math){const span=el("span");span.innerHTML=renderMathHTML({tex:r.math,display:r.display});return span;}
     let node=document.createTextNode(r.text);
     for (const tag of [r.code&&"code",r.italic&&"em",r.bold&&"strong",r.link&&"a"].filter(Boolean)) {
       const wrap=el(tag); wrap.append(node);node=wrap;
@@ -16,8 +19,9 @@ function inline(runs) {
   });
 }
 function displayBlock(b) {
+  if(b.kind==="chart"){const figure=el("figure");figure.append(el("figcaption",b.chart.title));const plot=el("div");plot.innerHTML=chartFigure(b.chart).svg;plot.firstElementChild.style.cssText="width:100%;height:auto";figure.append(plot);return figure;}
   if(b.kind==="table") {
-    const table=el("table");
+    const table=el("table"),group=el("colgroup");for(const width of columnFractions(b.rows)){const col=el("col");col.style.width=width*100+"%";group.append(col);}table.append(group);
     for(const [i,row] of b.rows.entries()){
       const tr=el("tr");for(const c of row){const cell=el(i===0?"th":"td");cell.append(...inline(c));tr.append(cell);}table.append(tr);
     }
@@ -99,8 +103,13 @@ export function officeView(view,file) {
         section.append(element);return element;
       }
       place(el("h2",page.title),layout.title).className="slide-title";
-      for(const {block,...box} of layout.items){
-        const cell=el("div");cell.className="slide-item";cell.append(displayBlock(block));
+      if(layout.milestones){
+        const marks=layout.milestones;
+        const line=place(el("div"),{x:marks[0].x+.22,y:marks[0].y+.22,w:marks.at(-1).x-marks[0].x,h:.025,fontSize:1});line.style.background="#90aba1";
+        for(const mark of marks){const badge=place(el("span",String(mark.number)),{x:mark.x,y:mark.y,w:.46,h:.46,fontSize:16});badge.style.cssText+=";border-radius:50%;display:grid;place-items:center;background:#285a51;color:white;font-weight:bold";}
+      }
+      for(const {block,milestone,...box} of layout.items){
+        const cell=el("div");cell.className="slide-item";cell.append(displayBlock(milestone?{...block,kind:"paragraph"}:block));
         if(block.kind==="table"){cell.style.setProperty("--slide-rows",String(block.rows.length));cell.style.setProperty("--slide-cell-padding",(.45*layout.scale)+"cqw");}
         place(cell,box);
       }

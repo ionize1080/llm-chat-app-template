@@ -9,7 +9,8 @@ A Chinese-first private AI workspace at https://llm.veaix.com, built with Cloudf
 - Live model discovery from OpenRouter, plus account-authorized official catalogs for OpenAI, Anthropic, Google Gemini, DeepSeek, xAI, Mistral, Groq and Qwen (Singapore). The picker shows searchable model families, connection channels, context lengths, token prices where supplied, access state and refresh time. Catalog entries do not imply available credits or inference permission. Catalogs are cached for five minutes; failed refreshes are marked explicitly. OpenAI/Gemini vision support uses conservative family rules when their directory lacks capability metadata.
 - Signed-in BYOK connections persist across logins. Keys are verified with the provider, encrypted using AES-256-GCM with fresh IVs and account/provider-bound associated data, and saved in D1. The UI receives only a masked suffix. Users can verify, replace or delete connections; failed replacement preserves the prior key. Keys never enter browser storage, chat records or exports.
 - Native provider streaming for OpenAI Responses, Anthropic Messages, Gemini and OpenAI-compatible APIs, with cancellation, bounded responses and sanitized errors. All BYOK requests require a server-validated login, even for models with zero advertised token prices. Only fixed official provider URLs are accepted.
-- Signed-in web search uses a lightweight planner to decide whether external evidence is needed. It can resolve follow-ups from recent conversation context. Only the resulting query goes to the search provider. An initial five-result batch can expand to four batches when evidence is missing. Each source keeps its citation number. Repeated evidence and successful batches use short account- and region-policy-scoped caches.
+- Time-sensitive questions trigger retrieval on the first turn when signed-in web search is enabled. Market prices and exchange rates use Yahoo Finance, QQQ net asset value uses Invesco, and forecasts use Singapore NEA or Open-Meteo with the requested local date. Other adapters cover package versions, GitHub releases, DOI metadata and global earthquakes. Missing or incomplete data can trigger a focused web search. Follow-ups retain the previous subject, and forecasts ask for a missing city. Repeated evidence uses short account- and region-policy-scoped caches.
+- Word exports contain editable Office equations and proportional tables with repeated headers. PDF exports containing equations or charts use the existing Cloudflare Browser Rendering binding with packaged fonts. Plain PDFs are generated in the browser. PowerPoint supports native editable charts, tables, ordered workflows and per-slide speaker notes.
 - An accessible custom model picker with keyboard navigation, grouped access levels, vision labels and payment labels. Original vector logo, matching favicon, and shared action geometry for links and buttons.
 - Signed-in model choices sync across browsers. Selecting a model or sending a chat promotes it to the top of the five recent models. Fresh chats use the account preference. Reading history or generating an image leaves it intact. Existing accounts start with their most recent saved text chat. Unavailable models fall back to an available free site model with a notice.
 - FLUX.1 Schnell image generation; Gemma 4 / Qwen 3.8 image understanding.
@@ -27,7 +28,7 @@ The Oracle installation uses the two files under `deploy/oracle/`, Python 3 with
 
 ## Development
 
-Node 22+ is required. This repository uses Wrangler and its pinned lockfile.
+Use Node 22.18 or later on the 22.x line, or Node 24.11 or later. This repository uses Wrangler and its pinned lockfile.
 
 ```sh
 npm ci

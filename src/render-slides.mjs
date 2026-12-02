@@ -1,6 +1,6 @@
 import puppeteer from "@cloudflare/puppeteer";
 
-async function acquireBrowser(binding,signal){
+export async function acquireBrowser(binding,signal){
   for(let attempt=0;;attempt++){
     signal.throwIfAborted();
     try{return await puppeteer.launch(binding);}

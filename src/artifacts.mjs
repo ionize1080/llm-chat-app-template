@@ -1,5 +1,5 @@
 import { visualFile } from "./file-format.mjs";
-import { documentFile } from "./office.mjs";
+import { documentFile,forgetWord } from "./office.mjs";
 import { workbook } from "./workbook.mjs";
 import { officeView } from "./office-view.mjs";
 import { pdfFile, forgetPdf } from "./pdf-output.mjs";
@@ -105,7 +105,7 @@ export function createCanvas(notify) {
   function close(restore = false) {
     clearTimeout(timer);
     discardFrame();
-    stopOffice?.(); stopOffice=null; forgetPdf();
+    stopOffice?.(); stopOffice=null; forgetPdf();forgetWord();
     active = latest = painted = null; openedAutomatically=false;
     enlarge(false);
     panel.hidden = true;

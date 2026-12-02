@@ -1,50 +1,62 @@
-import { marked } from "marked";
+import {mathExtensions,protectTablePipes} from "./math-tokens.mjs";
+import { marked, Marked } from "marked";
+import {columnFractions} from "./office-figures.mjs";
 import {chartSpec} from "./inline-chart.mjs";
 
 export function safeLink(href) {
   try { const url = new URL(href); return ["http:","https:"].includes(url.protocol) ? url.href : undefined; }
   catch { return undefined; }
 }
-function runs(tokens, style = {}) {
+const officeMarkdown=new Marked({gfm:true});
+officeMarkdown.use({extensions:mathExtensions()});
+function runs(tokens, style = {}, marker = "") {
   return (tokens || []).flatMap(t => {
     const options = {...style};
+    if (t.type === "veaixMathInline" || t.type === "veaixMathBlock") {
+      if (t.pending) return [{...options,text:t.raw}];
+      const tex=marker?t.text.replaceAll(marker,"|"):t.text;
+      return [{...options,text:tex,math:tex,display:t.display}];
+    }
     if (t.type === "strong") options.bold = true;
     if (t.type === "em") options.italic = true;
     if (t.type === "codespan") options.code = true;
     if (t.type === "link") options.link = safeLink(t.href);
-    return t.tokens ? runs(t.tokens,options) : [{...options,text:t.type === "br" ? "\n" : t.text || ""}];
+    return t.tokens ? runs(t.tokens,options,marker) : [{...options,text:t.type === "br" ? "\n" : t.text || ""}];
   });
 }
 export const plain = values => values.map(r=>r.text).join("");
 export function blocks(content,forSlides=false) {
   const result = [];
+  const input=forSlides || !/[\\$]/.test(content)?{source:content,marker:""}:protectTablePipes(content);
+  const inline=tokens=>runs(tokens,{},input.marker);
   let listId = 0;
   function add(kind, values, extra = {}) { result.push({kind,runs:values,text:plain(values),...extra}); }
   function visit(tokens,depth = 0) {
     for (const t of tokens) {
       if (t.type === "table") {
-        add("table",[],{rows:[t.header,...t.rows].map(row=>row.map(cell=>runs(cell.tokens)))});
+        add("table",[],{rows:[t.header,...t.rows].map(row=>row.map(cell=>inline(cell.tokens)))});
       } else if (t.type === "list") {
         const group = ++listId;
         for (const [i,item] of t.items.entries()) {
           const nested = item.tokens.filter(x=>x.type === "list");
-          const values = runs(item.tokens.filter(x=>x.type !== "list"));
+          const values = inline(item.tokens.filter(x=>x.type !== "list"));
           add("list",values,{depth,group,number:t.ordered ? Number(t.start)+i : null});
           visit(nested,depth+1);
         }
-      } else if (t.type === "heading") add(t.depth === 1 ? "title" : "heading",runs(t.tokens),{level:t.depth});
-      else if (t.type === "blockquote") add("quote",runs(t.tokens));
-      else if (t.type === "code" && forSlides && t.lang?.trim()==="veaix-chart"){
+      } else if (t.type === "veaixMathBlock") add(t.pending?"paragraph":"equation",inline([t]));
+      else if (t.type === "heading") add(t.depth === 1 ? "title" : "heading",inline(t.tokens),{level:t.depth});
+      else if (t.type === "blockquote") add("quote",inline(t.tokens));
+      else if (t.type === "code" && t.lang?.trim()==="veaix-chart"){
         let chart;try{chart=chartSpec(JSON.parse(t.text));}catch{}
         if(!chart)throw Error("演示文稿中的图表数据不完整，请重新生成该页。");
         add("chart",[],{chart});
       }else if (t.type === "code") add("code",[{text:t.text,code:true}]);
       else if (t.type === "html" && /^<!--\s*pagebreak\s*-->$/i.test(t.raw.trim())) add("break",[]);
       else if (t.type === "hr") add("rule",[]);
-      else if (t.type !== "space") add("paragraph",t.tokens ? runs(t.tokens) : [{text:t.text || t.raw || ""}]);
+      else if (t.type !== "space") add("paragraph",t.tokens ? inline(t.tokens) : [{text:t.text || t.raw || ""}]);
     }
   }
-  visit(marked.lexer(content,{gfm:true})); return result;
+  visit(forSlides ? marked.lexer(content,{gfm:true}) : officeMarkdown.lexer(input.source)); return result;
 }
 function slideMath(text){
   return text.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$([^$\n]*\\[a-z]+[^$\n]*)\$/g,(original,...groups)=>{
@@ -217,6 +229,12 @@ export function slideGeometry(page,index){
   }
   const steps=page.items.filter(b=>b.kind==="list" && b.number!==null && b.depth===0);
   if(!cover && steps.length>=3 && steps.length<=4 && page.items.slice(0,steps.length).every((b,i)=>b===steps[i]) && page.items.slice(steps.length).every(b=>b.kind==="paragraph")){
+    if(/步骤|计划|行动|路线|流程|时间线|实施|roadmap|timeline|next steps|process/i.test(page.title) && steps.every(b=>lineWidth(b.text)<=75)){
+      const width=11.64/steps.length;
+      const milestones=steps.map((b,i)=>({x:.88+i*width,y:2.33,number:b.number}));
+      const items=steps.map((block,i)=>({block,x:milestones[i].x,y:3.03,w:width-.32,h:2.0,fontSize:18,milestone:true}));
+      return {cover,title,scale:1,milestones,items:[...items,...column(page.items.slice(steps.length),.88,5.46,11.45,1.16)]};
+    }
     const items=steps.map((block,i)=>({block,x:i%2?6.94:.77,y:i<2?2.08:4.07,w:5.58,h:1.62,fontSize:18}));
     return {cover,title,scale:1,items:[...items,...column(page.items.slice(steps.length),.77,5.97,11.78,.86)]};
   }
@@ -228,7 +246,7 @@ export function slideGeometry(page,index){
 }
 export async function presentation(content, Library, ZipLibrary) {
   const doc = new Library(), pages = slides(content);
-  doc.layout="LAYOUT_WIDE"; doc.author="VEAIX"; doc.title=blocks(content)[0]?.text || "演示文稿";
+  doc.layout="LAYOUT_WIDE"; doc.author="VEAIX"; doc.title=pages[0]?.deckTitle || pages[0]?.title || "演示文稿";
   doc.theme={headFontFace:"Microsoft YaHei",bodyFontFace:"Microsoft YaHei",lang:"zh-CN"};
   for (const cover of [true,false]) {
     doc.defineSlideMaster({
@@ -250,8 +268,16 @@ export async function presentation(content, Library, ZipLibrary) {
       if(page.deckTitle && page.deckTitle!==page.title)tx(page.deckTitle,{x:.77,y:.23,w:11.78,h:.22,fontSize:10,color:"52655E"});
     }
     if(layout.divider)rule(layout.divider,2,.014,4.54,"D0D9D0");
+    if(layout.milestones){
+      const marks=layout.milestones;
+      rule(marks[0].x+.22,marks[0].y+.22,marks.at(-1).x-marks[0].x,.025,"90ABA1");
+      for(const mark of marks){
+        slide.addShape(doc.ShapeType.ellipse,{x:mark.x,y:mark.y,w:.46,h:.46,line:{transparency:100},fill:{color:"285A51"}});
+        tx(String(mark.number),{x:mark.x,y:mark.y+.005,w:.46,h:.45,color:"FFFFFF",fontSize:16,bold:true,align:"center",valign:"mid"});
+      }
+    }
     tx(page.title,{placeholder:"slideTitle",fontSize:layout.title.fontSize});
-    for (const {block:b,...box} of layout.items) {
+    for (const {block:b,milestone,...box} of layout.items) {
       if(b.kind==="chart"){
         const chart=b.chart;
         const labelBars=chart.type==="bar" && box.w>=7 && chart.labels.length*chart.series.length<=8 &&
@@ -268,28 +294,33 @@ export async function presentation(content, Library, ZipLibrary) {
         });
       }else if (b.kind === "table") {
         const rows=b.rows.map((r,i)=>r.map(c=>({text:rich(c),options:{fill:i===0?"28504A":i%2?"F1F5EF":"FFFFFF",color:i===0?"FFFFFF":"253B37",bold:i===0}})));
-        slide.addTable(rows,{...box,colW:rows[0].map(()=>box.w/rows[0].length),fontFace:"Microsoft YaHei",margin:.06*scale,border:{type:"solid",pt:.6,color:"CBD6CE"},autoPage:false});
+        slide.addTable(rows,{...box,colW:columnFractions(b.rows).map(f=>box.w*f),fontFace:"Microsoft YaHei",margin:.06*scale,border:{type:"solid",pt:.6,color:"CBD6CE"},autoPage:false});
       } else {
-        const prefix=b.kind==="list" ? (b.number ? b.number+". " : "• ") : "";
+        const prefix=b.kind==="list" && !milestone ? (b.number ? b.number+". " : "• ") : "";
         tx([...(prefix?[{text:prefix}]:[]),...rich(b.runs)],{...box,color:cover?"E5ECE4":"263E3A",bold:b.kind==="heading",valign:"top"});
       }
     }
     const cited=[...new Set(page.notes.flatMap(note=>(note.match(/https?:\/\/[^\s<>)\]。，；]+/g)||[]).map(url=>safeLink(url.replace(/[.,;:]+$/,""))).filter(Boolean)))];
     if(cited.length){
       const label=/[\u3400-\u9fff]/.test(page.deckTitle+page.title)?"来源 ":"Sources ";
-      tx([{text:label},...cited.slice(0,8).map((url,i)=>({text:"["+String(i+1)+"]  ",options:{hyperlink:{url,tooltip:url}}}))],{x:.77,y:6.96,w:10.2,h:.28,fontSize:10,color:cover?"E8EDE6":"53665E"});
+      tx([{text:label},...cited.slice(0,8).map((url,i)=>({text:"["+String(i+1)+"] "+(cited.length<=3?new URL(url).hostname.replace(/^www\./,"")+"  ":" "),options:{hyperlink:{url,tooltip:url}}}))],{x:.77,y:6.96,w:10.2,h:.28,fontSize:10,color:cover?"E8EDE6":"53665E"});
     }
     tx((index+1)+" / "+pages.length,{x:11.2,y:7.02,w:1.4,h:.24,fontSize:10,align:"right",color:cover?"E8EDE6":"66756C"});
     if (page.notes.length) slide.addNotes(page.notes);
   }
-  const blob=await doc.write({outputType:"blob",compression:true});
+  const blob=await doc.write({outputType:"blob",compression:!ZipLibrary});
   if(!ZipLibrary)return blob;
   const archive=await ZipLibrary.loadAsync(new Uint8Array(await blob.arrayBuffer()));
   // OPC packages contain parts. Empty directory entries interfere with some co-editing services.
   for(const entry of Object.values(archive.files))if(entry.dir)delete archive.files[entry.name];
   return archive.generateAsync({type:"blob",compression:"DEFLATE"});
 }
-export async function documentFile(content) {
-  const {buildWord} = await import("./word-export.mjs");
-  return buildWord(blocks(content));
+let lastWord;
+export function documentFile(content) {
+  if(lastWord?.content===content)return lastWord.promise;
+  const promise=import("./word-export.mjs").then(({buildWord})=>buildWord(blocks(content)));
+  lastWord={content,promise};
+  promise.catch(()=>{if(lastWord?.promise===promise)lastWord=undefined;});
+  return promise;
 }
+export function forgetWord(){lastWord=undefined;}

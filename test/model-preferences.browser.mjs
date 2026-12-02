@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright-core";
-import ts from "typescript";
+import {unstable_readConfig} from "wrangler";
 import { EMAIL } from "../src/account-models.mjs";
 import { harnessProof } from "../src/research-harness.mjs";
 import { MODELS, retiredModels } from "../src/shared.mjs";
@@ -41,7 +41,7 @@ async function localUpstream(request) {
   return new Response("No fixture for upstream request", {status:503});
 }
 before(async () => {
-  const {config} = ts.parseConfigFileTextToJson("wrangler.jsonc", await readFile(new URL("../wrangler.jsonc",import.meta.url),"utf8"));
+  const config=unstable_readConfig({config:fileURLToPath(new URL("../wrangler.jsonc",import.meta.url))});
   const bundle = await build({absWorkingDir:root, entryPoints:["test/research-runtime.mjs"],external:["cloudflare:workers","node:*"],bundle:true,keepNames:true,format:"esm",write:false});
   runtime = new Miniflare(convertV4MiniflareOptions({
     host:"127.0.0.1", port:0, modules:true, script:bundle.outputFiles[0].text, cf:{country:"SG"},
