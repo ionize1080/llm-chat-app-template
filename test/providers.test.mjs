@@ -294,7 +294,8 @@ test("the first visible word may arrive after two minutes, while an unresponsive
   upstream.enqueue(new TextEncoder().encode('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"正文"}}\n\ndata: {"type":"message_stop"}\n\n'));
   const result=await complete;assert(result.includes("正文") && result.includes("[DONE]"));
   const silent=await runProvider(model("anthropic","claude-fable-5-2"),"fixture",messages);
-  const timeout=silent.text();t.mock.timers.tick(481000);assert(signal.aborted);
+  const timeout=silent.text();t.mock.timers.tick(481000);assert.equal(signal.aborted,false);
+  t.mock.timers.tick(420000);assert(signal.aborted);
   assert((await timeout).includes("长时间未返回"));
 });
 

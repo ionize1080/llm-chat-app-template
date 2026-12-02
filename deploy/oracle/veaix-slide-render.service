@@ -1,0 +1,19 @@
+[Unit]
+Description=VEAIX PowerPoint screenshot renderer
+After=network-online.target veaix-slide-assets.service
+[Service]
+ExecStart=/opt/veaix-slide-render/venv/bin/python /opt/veaix-slide-render/slide_render.py
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/veaix-slide-render/browsers
+Environment=HOME=/var/lib/veaix-slide-render
+DynamicUser=yes
+StateDirectory=veaix-slide-render
+MemoryMax=550M
+TasksMax=160
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+[Install]
+WantedBy=multi-user.target

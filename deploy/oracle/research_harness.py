@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives import serialization
 
 ORIGIN = 'https://llm.veaix.com'
 PREFIX = '/api/internal/research/'
-CAPACITY = 2
+CAPACITY = max(1, min(12, int(os.environ.get("VEAIX_RESEARCH_CAPACITY", "8"))))
 stop = threading.Event()
 
 

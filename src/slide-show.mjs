@@ -1,5 +1,6 @@
 import {openDeck} from "./pptx-file.mjs";
 import {revealStep} from "./slide-motion.mjs";
+import {slideWheel} from "./slide-wheel.mjs";
 
 export function startSlideShow(content,pages,start,opener){
   const dialog=document.createElement("dialog"),stage=document.createElement("div"),bar=document.createElement("div");
@@ -53,6 +54,7 @@ export function startSlideShow(content,pages,start,opener){
   }
   picker.onchange=()=>{page=Number(picker.value);beat=0;void draw(true);};
   frame.onclick=e=>{if(!e.target.closest("a,button"))advance(1);};
+  slideWheel(frame,(_event,direction)=>!(direction<0?prev:next).disabled,advance);
   dialog.onkeydown=e=>{
     if(e.key==="Escape"){e.preventDefault();dialog.close();return;}
     if(e.target===picker || e.target.tagName==="BUTTON" && [" ","Enter"].includes(e.key))return;

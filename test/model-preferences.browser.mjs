@@ -160,6 +160,7 @@ test("login, reload, logout and a separate mobile browser restore the account mo
   assert.deepEqual((await mobile.locator("#model-options button strong").allTextContents()).slice(0,2),[paid.name,qwen.name]);
   assert.equal(await mobile.getByRole("option").filter({hasText:paid.name}).count(),1);
   const box = await mobile.locator("#model-picker").boundingBox();
+  await capture(mobile,"model-mobile");
   assert(box.x >= 0 && box.x + box.width <= 375 && box.y >= 0 && box.y + box.height <= 801);
 });
 
@@ -283,7 +284,8 @@ test("a private catalog arriving after logout cannot change the guest picker or 
 });
 
 async function capture(tab,name) {
-  if (process.env.VEAIX_UI_SCREENSHOTS) await tab.screenshot({path:process.env.VEAIX_UI_SCREENSHOTS+"/"+name+".png",animations:"disabled"});
+  if(process.env.VEAIX_UI_SCREENSHOTS)await tab.screenshot({path:process.env.VEAIX_UI_SCREENSHOTS+"/"+name+".png",animations:"disabled",
+    mask:[tab.locator('input[type="password"]:not(:placeholder-shown),#user-email:not(:empty)')],maskColor:"#D6CCC3"});
 }
 test("options dismiss on outside click, focus and Escape, including nested pickers and mobile placement",async()=>{
   await visit(page);
@@ -324,9 +326,11 @@ test("starting a conversation or visiting history preserves an unsent draft on c
   await visit(page); await login(page);
   const input = page.locator("#input");
   const confirm = page.locator("#confirm-dialog");
+  await capture(page,"home-signed-in");
   await input.fill("未发送的文字");
   await page.locator("#file").setInputFiles({name:"草稿.txt",mimeType:"text/plain",buffer:Buffer.from("附件")});
   await page.locator("#attachments .attachment").waitFor();
+  await capture(page,"attachment-draft");
   for (const navigate of [
     () => page.locator("#new-chat").click(),
     () => input.press("Control+k"),
@@ -355,6 +359,7 @@ test("mobile navigation contains focus and returns it to its opener", async () =
   const focused = () => page.evaluate(() => document.activeElement.id);
   await menu.click();
   assert.equal(await focused(), "sidebar-close");
+  await capture(page,"mobile-navigation");
   assert(await page.locator("main").evaluate(el => el.inert));
   await page.keyboard.press("Tab");
   assert.equal(await focused(), "new-chat");
@@ -374,6 +379,7 @@ test("mobile navigation contains focus and returns it to its opener", async () =
   await menu.click();
   await page.locator("#new-chat").click();
   await page.locator("#confirm-dialog[open]").waitFor();
+  await capture(page,"mobile-confirm-draft");
   await page.keyboard.press("Escape");
   await page.locator("#confirm-dialog").waitFor({state:"hidden"});
   assert.equal(await menu.getAttribute("aria-expanded"), "true");
@@ -393,6 +399,7 @@ test("model search field stays in place when filters empty the list", async () =
     const before = await field.boundingBox();
     await field.fill("no-such-qa-model");
     await page.locator(".model-empty").waitFor();
+    await capture(page,"model-no-results-"+width);
     const after = await field.boundingBox();
     assert(Math.abs(before.y - after.y) < 1);
     const footer = await page.locator(".picker-footer").boundingBox();
@@ -416,6 +423,7 @@ test("history scrolls by wheel and keyboard without consuming space for a scroll
 test("gateway directory filtering, bulk selection and manual IDs survive save and reopen",async()=>{
   await visit(page);await login(page);await account(page);await page.locator("#keys-open").click();await page.locator("#custom-open").click();
   const form=page.locator("#connection-form");
+  await capture(page,"gateway-create");
   await form.locator("[name=name]").fill("Example gateway");
   await form.locator("[name=endpoint]").fill("https://gateway.example/v1");
   await form.locator("[name=key]").fill("local-fixture-credential");
@@ -517,13 +525,16 @@ test("a completed animation runs in isolation, switches to exact source, replays
   assert.equal(await wheel.getAttribute("href"),"#wheel");
   const motion = () => wheel.evaluate(el=>new Promise(resolve=>{const x=el.getAttribute("x");requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(x!==el.getAttribute("x"))));}));
   assert(await motion());
+  await capture(page,"html-animation");
   await panel.getByRole("button",{name:"源码",exact:true}).click();
   assert.equal(await panel.locator("pre code").textContent(),movie+"\n"); assert.equal(await outer.count(),0);
+  await capture(page,"html-source");
   await panel.getByRole("button",{name:"预览",exact:true}).click(); await wheel.waitFor({state:"attached"});
   const restarted = page.waitForResponse(r=>new URL(r.url()).pathname === "/api/artifact-preview");
   await panel.getByRole("button",{name:"重播"}).click(); await restarted; assert(await motion());
   await panel.getByRole("button",{name:"放大画布"}).click();
   assert.equal(Math.round((await panel.boundingBox()).width),page.viewportSize().width);
+  await capture(page,"canvas-expanded");
   await page.keyboard.press("Escape"); assert.equal(await panel.getByRole("button",{name:"放大画布"}).getAttribute("aria-pressed"),"false");
   await page.keyboard.press("Escape"); assert(await panel.isHidden());
 });
@@ -534,6 +545,7 @@ test("Oracle research survives switching, all tabs closing, pause and resume, an
   await visit(page);await login(page);await account(page);
   const minutes=page.locator("#research-minutes");await page.waitForFunction(()=>!document.querySelector("#research-minutes").disabled);
   assert.equal(await minutes.inputValue(),"60");await minutes.fill("90");
+  await capture(page,"settings-runtime");
   await page.locator("#research-settings-save").click();await page.locator("#research-settings-status").getByText("已保存").waitFor();
   await page.locator("#account-dialog .dialog-close").click();
   await page.locator("#upload").click();await page.locator("#research-shortcut").click();
@@ -547,6 +559,7 @@ test("Oracle research survives switching, all tabs closing, pause and resume, an
   const obsolete=(await harness("claim")).work;
   await page.locator("#new-chat").click();await page.getByRole("button",{name:"研究一个问题",exact:true}).click();
   await page.getByRole("button",{name:"暂停研究"}).click();await page.getByText("研究已暂停",{exact:true}).waitFor();
+  await capture(page,"research-paused");
   assert.equal((await harness("advance",obsolete)).accepted,false);
   const context=page.context();await page.close();page=await context.newPage();await visit(page,chat);
   await page.getByRole("button",{name:"继续研究"}).click();await page.getByRole("button",{name:"暂停研究"}).waitFor();
@@ -559,6 +572,7 @@ test("Oracle research survives switching, all tabs closing, pause and resume, an
   const typeSizes=await fileCard.locator("button,select").evaluateAll(nodes=>nodes.map(x=>[getComputedStyle(x).fontSize,x.getBoundingClientRect().height]));
   assert(typeSizes.every(([size,height])=>size==="13px" && height===36),JSON.stringify(typeSizes));
   const progress=page.locator(".research-progress");await progress.locator("summary").click();assert.match(await progress.innerText(),/1 次检索 · 2 页已读/);
+  await capture(page,"research-completed");
   await page.locator(".sources summary").click();assert.equal(await page.locator(".source-parent").getAttribute("href"),"https://publisher.example.org/overview");
   const card=page.locator(".artifact-card");assert.deepEqual(await card.locator("select option").evaluateAll(xs=>xs.map(x=>x.value)),["","docx","pdf","pptx","xlsx"]);
   const file=page.waitForEvent("download");await card.getByRole("button",{name:"下载",exact:true}).click();
@@ -571,6 +585,7 @@ test("Oracle research survives switching, all tabs closing, pause and resume, an
     else assert(bytes.includes(Buffer.from(({docx:"word/document.xml",pptx:"ppt/presentation.xml",xlsx:"xl/workbook.xml"})[format])));
   }
   await card.getByRole("button",{name:"预览",exact:true}).click();assert(await page.locator(".preview-document").isVisible());
+  await capture(page,"markdown-report");
 });
 test("Cloudflare Workflow finishes a job with all browser tabs closed when Oracle is offline",async()=>{
   await visit(page);await login(page);
@@ -624,6 +639,7 @@ test("inline chart preserves interaction across stream chunks, expands, replays 
   const disclosure=chart.getByText("查看数据",{exact:true});
   assert.equal(await disclosure.evaluate(n=>getComputedStyle(n).listStyleType),"none");
   await disclosure.focus();await page.keyboard.press("Enter");assert(await chart.locator("table").isVisible());
+  await capture(page,"interactive-chart-table");
   await page.keyboard.press("Enter");assert(!await chart.locator("table").isVisible());
   await page.evaluate(()=>window.chunk({response:"数据之后的说明。"}));await page.getByText("数据之后的说明。").waitFor();
   assert.equal(await chart.getByRole("button",{name:"甲"}).getAttribute("aria-pressed"),"false");
@@ -642,6 +658,7 @@ test("Word preview uses the exported .docx pages with a live link and scales on 
   await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-docx\n"+content+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
   await page.locator("#input").fill("生成这个 Word 文档");await page.locator("#input").press("Enter");
   const view=page.locator("#canvas-panel .office-view"),sheets=view.locator("section.veaix-word");await sheets.first().waitFor({timeout:15000});
+  await capture(page,"word-document");
   assert.equal(await sheets.count(),2);assert.match(await sheets.first().innerText(),/价格/);await view.getByRole("button",{name:"下一页"}).click();
   assert.equal(await sheets.nth(1).getByRole("link").getAttribute("href"),"https://example.org/docs");
   for(const width of [1280,740,390]){await page.setViewportSize({width,height:790});await page.waitForFunction(()=>{const a=document.querySelector(".word-stage"),p=[...document.querySelectorAll("section.veaix-word")].find(x=>x.offsetWidth);return a&&p&&p.getBoundingClientRect().width<=a.clientWidth+2;});}
@@ -680,12 +697,23 @@ test("each PDF page exposes its own citation target and selectable Chinese text"
   await view.getByRole("button",{name:"下一页"}).click();await view.locator('.pdf-link[href="https://example.org/second"]').waitFor();
   assert.equal(await first.count(),0);await view.locator(".pdf-text summary").click();
   await view.locator(".pdf-text p").filter({hasText:"第二份文档"}).waitFor();
+  await capture(page,"pdf-text-links");
 });
 
+async function finishSlideFixture(tab,content){
+  await tab.route("**/api/slide-font",r=>r.fulfill({path:fileURLToPath(new URL("./fixtures/presentation-font.eot",import.meta.url)),contentType:"application/vnd.ms-fontobject"}));
+  await tab.route("**/api/research",async route=>{
+    const submission=route.request().postDataJSON();assert.equal(submission.composeOnly,true);
+    const result=await route.fetch();assert.equal(result.status(),202);
+    const answer="~~~veaix-pptx\n"+content+"\n~~~";
+    await db.prepare("UPDATE research_jobs SET answer=?,status='completed',updated=updated+1 WHERE id=?").bind(answer,submission.jobId).run();
+    await route.fulfill({response:result});
+  });
+}
 test("PowerPoint slide show reveals individual objects, steps back, shows notes and exits into the full preview",async()=>{
   await visit(page);await login(page);
   const content="# 演示实验\n<!-- veaix-design: folio mulberry book -->\n## 演示实验\n简介\n## 比较\n<!-- veaix-motion: fade by-item -->\n已知事实\n\n等待揭晓的解释\n\n> Notes: 说明两个证据的关系。";
-  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-pptx\n"+content+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await finishSlideFixture(page,content);
   await page.locator("#input").fill("生成可编辑的 PPT");await page.locator("#input").press("Enter");
   const preview=page.locator("#canvas-panel");await preview.getByRole("button",{name:"放映",exact:true}).click();
   const dialog=page.getByRole("dialog",{name:"幻灯片放映"}),stage=dialog.locator(".show-stage");
@@ -694,19 +722,66 @@ test("PowerPoint slide show reveals individual objects, steps back, shows notes 
   assert.equal(await stage.getByText("等待揭晓的解释",{exact:true}).count(),0);
   await dialog.press("ArrowRight");await stage.getByText("等待揭晓的解释",{exact:true}).waitFor();
   await dialog.getByRole("button",{name:"讲者备注"}).click();await dialog.getByText("说明两个证据的关系。",{exact:true}).waitFor();
+  await capture(page,"powerpoint-show-notes");
   await dialog.press("ArrowLeft");await stage.getByText("等待揭晓的解释",{exact:true}).waitFor({state:"hidden"});
   await dialog.press("Escape");await dialog.waitFor({state:"hidden"});
   await preview.getByRole("button",{name:"下一页"}).click();
   await preview.getByText("等待揭晓的解释",{exact:true}).waitFor();
 });
 
+test("wheel navigation, type choices and editor work across desktop and mobile presentation previews",async()=>{
+  await visit(page);await login(page);
+  const content="# 光与纸\n<!-- veaix-design: gallery graphite editorial -->\n## 光与纸\n观看的距离\n## 触感\n纸上的线条\n\n> Notes: 沿着线条观察。\n## 阅读\n从细节到整体";
+  await finishSlideFixture(page,content);
+  await page.locator("#input").fill("制作可下载的PPT");await page.locator("#input").press("Enter");
+  const panel=page.locator("#canvas-panel"),sheet=panel.locator(".binary-slide"),nav=panel.locator(".office-pages");
+  const counter=nav.locator(".office-reading > span"),type=nav.getByLabel("演示稿字体组合");
+  await nav.getByRole("button",{name:"下一页"}).waitFor();await sheet.getByText("观看的距离",{exact:true}).waitFor();
+  await sheet.hover();await page.mouse.wheel(0,100);await sheet.getByText("纸上的线条",{exact:true}).waitFor();
+  assert.equal(await counter.textContent(),"2 / 3");
+  await sheet.hover();await page.mouse.wheel(0,-100);await sheet.getByText("观看的距离",{exact:true}).waitFor();
+  assert.equal(await counter.textContent(),"1 / 3");
+  await nav.getByLabel("预览缩放").selectOption("1.25");await sheet.hover();await page.mouse.wheel(0,100);
+  assert.equal(await counter.textContent(),"1 / 3");await nav.getByLabel("预览缩放").selectOption("fit");
+  await type.selectOption("journal");await sheet.getByText("观看的距离",{exact:true}).waitFor();
+  assert.equal(await type.inputValue(),"journal");
+  await nav.getByRole("button",{name:"校订原稿"}).click();
+  const editor=page.getByRole("dialog",{name:"校订演示稿"});await capture(page,"powerpoint-source-editor");
+  await editor.getByLabel("演示稿原稿").fill(content.replace("观看的距离","观看的角度"));
+  await editor.getByRole("button",{name:"应用到本机"}).click();await sheet.getByText("观看的角度",{exact:true}).waitFor();
+  for(const width of [1440,1024,760,414,360,320]){
+    await page.setViewportSize({width,height:830});
+    const view=await nav.evaluate(n=>{
+      const r=n.getBoundingClientRect(),items=[...n.querySelectorAll("button,select,.office-reading>span")];
+      return {row:r.width,overflow:n.scrollWidth-n.clientWidth,all:items.every(x=>{const v=x.getBoundingClientRect();return v.x>=r.x-1 && v.right<=r.right+1 && getComputedStyle(x).whiteSpace==="nowrap";}),
+        border:getComputedStyle(n.querySelector(".office-reading .select-wrap")).borderInlineStartWidth};
+    });
+    assert(view.all && view.overflow<=1 && view.border==="0px",JSON.stringify({width,view}));
+    await capture(page,"powerpoint-preview-"+width);
+  }
+});
+test("audit the account, image, upload, and spreadsheet surfaces",{skip:!process.env.VEAIX_UI_SCREENSHOTS},async()=>{
+  await visit(page);await capture(page,"home-guest");await page.locator("#theme").click();await capture(page,"home-dark");await page.locator("#theme").click();
+  await account(page);await capture(page,"settings-guest");await page.locator("#settings-login").click();await capture(page,"sign-in");
+  await page.locator("#login-dialog .dialog-close").click();await visit(page);await login(page);
+  await account(page);await page.locator("#keys-open").click();await capture(page,"provider-connections");
+  await page.locator("#keys-dialog .dialog-close").click();await visit(page);
+  await page.locator("[data-mode=image]").click();await capture(page,"image-workspace");await page.locator("[data-mode=chat]").click();
+  await page.locator("#upload").click();await capture(page,"attachment-tools");await page.keyboard.press("Escape");
+  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-xlsx\n# 光照记录\n\n| 时段 | 东区（lx） | 西区（lx） |\n|---|---:|---:|\n| 上午 | 520 | 150 |\n| 中午 | 330 | 320 |\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await page.locator("#input").fill("请生成Excel记录表");await page.locator("#input").press("Enter");
+  await page.locator("#canvas-panel .office-view table").first().waitFor();await capture(page,"spreadsheet");
+});
+
 test("the PowerPoint preview table measures the same size as the real PPTX drawing frame",async()=>{
   await visit(page);await login(page);
   const content="# 阅读实验\n\n## 对照表\n\n| 组别 | 天数 | 结果 |\n|---|---|---|\n| 甲 | 3 | 通过 |\n| 乙 | 5 | 通过 |";
-  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-pptx\n"+content+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await finishSlideFixture(page,content);
   await page.locator("#input").fill("生成可编辑的 PPT");await page.locator("#input").press("Enter");
   const slide=page.locator("#canvas-panel .positioned-slide"),table=slide.locator("table");await table.waitFor();
+  await capture(page,"powerpoint-table");
   const bounds=await slide.boundingBox(),grid=await table.boundingBox();
+  assert(bounds.width>0 && grid.width>0);
   const dl=page.waitForEvent("download");await page.locator(".canvas-save").click();const f=await dl;
   const bytes=(await readFile(await f.path())).toString("base64");
   const [cx,cy]=await page.evaluate(async bytes=>{
@@ -755,6 +830,7 @@ test("the next 100 source approval is actionable after reopening a research conv
     .bind(Date.now()+600000,JSON.stringify(progress),job.researchJobId).run();
   await visit(page,"/?chat="+conversationId);
   const approve=page.getByRole("button",{name:"批准下一批 100 项"});await approve.waitFor();
+  await capture(page,"research-approval");
   assert(await page.getByRole("button",{name:"用现有资料完成"}).isVisible());await approve.click();
   await page.getByRole("button",{name:"暂停研究"}).waitFor();
   const stored=await db.prepare("SELECT progress,generation FROM research_jobs WHERE id=?").bind(job.researchJobId).first();

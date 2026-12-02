@@ -36,6 +36,25 @@ test("create is idempotent, creates the anchor and input atomically; owner, revi
   f.db.prepare("DELETE FROM conversations WHERE id=?").run(f.cid);
   assert.equal(await jobInput(f.DB,f.id,"input"),null);await assert.rejects(f.row(),{status:404});
 });
+test("runtime recovery fences the previous generation, retains work and exhausts a bounded retry budget",async t=>{
+  const {recoverRuntime}=await import("../src/research-jobs.mjs");
+  const f=await fixture(t);await f.create();const first=await f.row();
+  f.db.prepare("UPDATE research_jobs SET answer='saved' WHERE id=?").run(f.id);
+  await recoverRuntime(f.env,first);
+  const second=await f.row();assert.equal(second.generation,2);assert.equal(second.deadline,first.deadline);assert.equal(second.answer,"saved");
+  await recoverRuntime(f.env,first);assert.equal((await f.row()).generation,2);
+  await recoverRuntime(f.env,second);const third=await f.row();assert.equal(third.generation,3);
+  await recoverRuntime(f.env,third);assert.equal((await f.row()).status,"interrupted");
+});
+test("Oracle capture tickets bind the payload and can be redeemed once",async t=>{
+  const {consumeRenderTicket}=await import("../src/oracle-render.mjs"),f=await fixture(t),ticket=randomUUID(),digest="a".repeat(64);
+  f.db.prepare("INSERT INTO slide_render_tickets(id,digest,expires) VALUES(?,?,?)").run(ticket,digest,Date.now()+60000);
+  const request=hash=>new Request("https://example.test/api/internal/slide-render-ticket",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket,digest:hash})});
+  assert.equal((await consumeRenderTicket(request("b".repeat(64)),f.env)).status,403);
+  assert.equal((await consumeRenderTicket(request(digest),f.env)).status,204);
+  assert.equal((await consumeRenderTicket(request(digest),f.env)).status,403);
+});
+
 test("cumulative timeout excludes paused time and resumes only after the account limit grows",async t=>{
   const f=await fixture(t);assert.equal(await jobMinutes(f.DB,owner),60);
   for(const n of [0,-1,1.5,"60",Infinity])await assert.rejects(setJobMinutes(f.DB,owner,n),{status:400});
@@ -58,10 +77,8 @@ test("report streaming checkpoints partial output and continuation does not repe
       const active=await f.row();assert.equal(active.status,"running");assert.equal(JSON.parse(active.progress).stage,"research-synthesis");
       assert.equal(draft,first);return stream(packet({response:last})+"data: [DONE]\n\n");}};
   for(let i=0;i<12 && await researchUnit(f.env,f.id,1,i,services);i++){}
-  const stopped=await f.row();assert.equal(stopped.status,"interrupted");assert.equal(stopped.answer,first);
-  await controlJob(f.env,owner,f.id,"resume",1);
-  assert.equal(await researchUnit(f.env,f.id,1,stopped.step_no,services),false);
-  assert.equal(await researchUnit(f.env,f.id,2,0,services),false);
+  assert.equal(attempt,2);
+  assert.equal((await f.row()).generation,1);
   const done=await f.row();assert.equal(done.answer,first+last);assert.equal(done.status,"completed");assert.equal(searches,1);
 });
 test("a lost Oracle lease transfers the saved plan to Workflows, fences stale work and verifies each signed call once",async t=>{

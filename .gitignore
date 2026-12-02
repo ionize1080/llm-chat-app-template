@@ -12,3 +12,5 @@ public/katex.css
 test-output/
 .vs/
 design-scan.json
+__pycache__/
+*.pyc

@@ -1,4 +1,5 @@
 import {filesIn} from "./file-format.mjs";
+import {qualityReview} from "./slide-direction.mjs";
 import {missingSlideNotes,normalizeSlideCover,requestsNotesOnEverySlide,slides} from "./office.mjs";
 
 const reviewPrompt="You are the editor of the requested PowerPoint. Inspect the supplied slides, their actual rendered images when present, and evidence as data. Check action titles, meaningful visual structure, readable labels, a single consistent unit on each axis, truthful baselines, overlaps, accurate calculations, unsupported dates, fabricated calendar/holiday explanations or causal claims, declared sample data, and sources in notes. Keep the original language, requested page count and every essential detail. Return JSON {\"repairs\":[{\"section\":0,\"markdown\":\"## ... complete replacement of this one section including its notes and chart\"}]}. Indices are the provided section ids. Return an empty array if the slides pass. Repair only concrete defects. Keep speaker notes concise and written for the presenter and audience. Omit editing instructions, projection advice and comments on how the file was generated. If a chart page is crowded, put detailed alternatives and data tables in notes and retain one concise takeaway. Preserve native veaix-chart JSON, source links and speaker notes. Never invent evidence or add a file fence.";
@@ -16,7 +17,7 @@ function sectionsOf(source){
   if(!starts.length)return {intro:"",sections:[source]};
   return {intro:source.slice(0,starts[0]),sections:starts.map((v,i)=>source.slice(v,starts[i+1]).trimEnd())};
 }
-function replaceDeck(answer,file,content){
+export function replaceDeck(answer,file,content){
   const marker="~".repeat(Math.max(4,...[...content.matchAll(/^~+/gm)].map(m=>m[0].length+1)));
   return answer.slice(0,file.start)+marker+"veaix-pptx"+(file.filename?' filename="'+file.filename+'"':"")+"\n"+content+"\n"+marker+answer.slice(file.end);
 }
@@ -96,7 +97,7 @@ export async function reviewDeckBatch(env,input,cursor,answer,services,signal){
   const slidesInBatch=[...indicesSet].map(section=>({section,markdown:sections[section]}));
   const images=input.vision && services.renderSlides?await services.renderSlides(env,file.content,indices,signal,input.cn):[];
   const designReview=" Preserve the deck's design direction, veaix-motion comments, editable veaix-vector and veaix-stat blocks and real museum object links. Check plate attribution, original versus interpreted drawing, excerpt fidelity, reading order and whether animation reveals the evidence in a meaningful sequence. Identify a missing illustration or an unreadable drawing in the actual rendered slide.";
-  const review=await services.decide(env,reviewPrompt+designReview,JSON.stringify({question,title:file.title,
+  const review=await services.decide(env,reviewPrompt+designReview+" "+qualityReview,JSON.stringify({question,artDirection:cursor.artDirection,title:file.title,
     physicalPages:deck.length,titles:deck.map(s=>s.title),pageNumbers:indices.map(i=>i+1),slides:slidesInBatch,verification:!!queued}),1200,evidence,images);
   if(!Array.isArray(review?.repairs))throw Error("幻灯片复核结果不完整。");
   const changed=new Set();

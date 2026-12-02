@@ -353,17 +353,18 @@ function logPromptUsage(data,scope,type) {
   scope.onUsage?.({inputTokens:input,cachedTokens:cached,...(scope.reportedModel?{reportedModel:scope.reportedModel}:{})});
   console.info({event:"prompt_cache_usage",protocol:type,model:scope.model,inputTokens:input,cachedTokens:cached});
 }
+const streamIdleMs = 15 * 60000;
+const conversationLimitMs = 60 * 60000;
 function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
   let upstreamReader, heartbeat, finished = false, anyText = false, terminal = false, limited = false, lastProgress = 0;
   let stage = "waiting";
   const readSummary = summaryReader(summaryType), filterAnswer = answerStream();
   const readLookup = lookupEnabled ? lookupStreamReader(type) : null;
   let requested = false;
-  let firstTextDeadline = scope.firstTextDeadline ?? Date.now() + 480000;
-  // Long reasoning turns can send only transport heartbeats before the first
-  // visible word. Keep a bounded first-text deadline even if pings continue.
-  const touch = () => scope.touch(anyText ? 120000 : Math.max(1,firstTextDeadline-Date.now()));
-  const iterator = sseEvents(body, reader => { upstreamReader = reader; })[Symbol.asyncIterator]();
+  const deadline = scope.deadline ?? Date.now() + conversationLimitMs;
+  // Provider bytes prove upstream liveness. Our own pings only keep the client connected.
+  const touch = () => scope.touch(Math.max(1,Math.min(streamIdleMs,deadline-Date.now())));
+  const iterator = sseEvents(body, reader => { upstreamReader = reader; }, touch)[Symbol.asyncIterator]();
   const cancelRead = () => { upstreamReader?.cancel().catch(()=>{}); };
   scope.signal.addEventListener("abort",cancelRead,{once:true});
   const cleanup = () => { clearInterval(heartbeat); scope.signal.removeEventListener("abort",cancelRead); scope.cleanup(); };
@@ -372,7 +373,7 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
   return new ReadableStream({
     start(controller) {
       heartbeat=setInterval(()=>{
-        if (!finished && !anyText && controller.desiredSize > 0 && Date.now()-lastProgress >= 12000) {
+        if (!finished && controller.desiredSize > 0 && Date.now()-lastProgress >= 12000) {
           lastProgress=Date.now(); controller.enqueue(packet({activity:{stage}}));
         }
       },12000);
@@ -419,11 +420,9 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
           const summary = readSummary(data);
           const reasoning = !!summary || thinkingEvent(data);
           const nextStage = reasoning ? "thinking" : stage === "waiting" ? "model" : stage;
-          if(!anyText && scope.researchDeadline && reasoning){
-            firstTextDeadline=Math.min(scope.researchDeadline,Date.now()+480000);touch();
-          }
+
           if (text) {
-            if (!anyText) { anyText=true;clearInterval(heartbeat); }
+            anyText=true;lastProgress=Date.now();
             touch();
             controller.enqueue(packet({ response: text }));
           }
@@ -456,7 +455,7 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
   });
 }
 export function workersStream(body, signal, allowLookup) {
-  return normalizedStream(body,"workers",requestScope(signal,480000),allowLookup);
+  return normalizedStream(body,"workers",requestScope(signal,streamIdleMs),allowLookup);
 }
 export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity, allowLookup = false, researchDeadline, onUsage } = {}) {
   providerInfo(model.provider);
@@ -484,11 +483,12 @@ export async function runProvider(model, key, messages, { stream = true, signal,
   if (type === "responses" && affinity) body.prompt_cache_key = affinity;
   applyEffort(body, model, effort, type);
   let summaryType = stream ? requestSummary(body,model,type) : "";
-  const scope = requestScope(signal,480000);
-  scope.researchDeadline=researchDeadline;
+  const deadline=researchDeadline??Date.now()+conversationLimitMs;
+  const scope = requestScope(signal,Math.max(1,Math.min(streamIdleMs,deadline-Date.now())));
+  scope.deadline=deadline;
   scope.onUsage=onUsage;
   scope.expectTrailingUsage=!!body.stream_options?.include_usage;
-  scope.firstTextDeadline=Math.min(researchDeadline??Infinity,Date.now()+480000);
+  // The account job limit applies to thinking, content and late usage frames alike.
   scope.model = model.customEndpoint ? "custom" : model.sourceModel;
   scope.cap = body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens ?? null;
   try {

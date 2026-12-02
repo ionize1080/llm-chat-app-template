@@ -3,6 +3,9 @@ import { marked, Marked } from "marked";
 import {columnFractions} from "./office-figures.mjs";
 import {chartSpec} from "./inline-chart.mjs";
 import {classicDesign,museumObject,objectLink,readSlideDesign} from "./slide-design.mjs";
+import {embedSlideFonts} from "./slide-fonts.mjs";
+import {titleTypeface} from "./slide-cmap.mjs";
+import {coverComposition,coverFeature,coverFrames,drawCoverFeature} from "./slide-cover.mjs";
 import {drawSlideVector,vectorSpec} from "./slide-vector.mjs";
 import {applySlideMotion,readMotion,stepName} from "./slide-motion.mjs";
 
@@ -79,7 +82,14 @@ export function blocks(content,forSlides=false) {
 function slideMath(text){
   return text.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$([^$\n]*\\[a-z]+[^$\n]*)\$/g,(original,...groups)=>{
     let value=groups.slice(0,4).find(v=>typeof v==="string").trim();
-    value=value.replace(/\\(?:d?frac)\{([-+\d.,]+)\}\{([-+\d.,]+)\}/g,"$1 / $2")
+    value=value.replace(/\\(?:d?binom)\{([^{}]+)\}\{([^{}]+)\}/g,"C($1,$2)")
+      .replace(/\\sum_\{([^{}]+)\}\^\{([^{}]+)\}/g,"Σ($1…$2) ")
+      .replace(/\^\{([\d+-]+)\}/g,"^$1");
+    for(let n=0;n<3;n++){
+      const simpler=value.replace(/\\(?:d?frac)\{([^{}]+)\}\{([^{}]+)\}/g,(_,a,b)=>/^[\d.,+-]+$/.test(a) && /^[\d.,+-]+$/.test(b)?a+" / "+b:"("+a+")/("+b+")");
+      if(simpler===value)break;value=simpler;
+    }
+    value=value
       .replace(/\\(?:text|mathrm|operatorname)\{([^{}]*)\}/g,"$1")
       .replace(/\\(approx|times|cdot|leq?|geq?|pm|neq|pi|quad|qquad)\b/g,(_,k)=>({approx:"≈",times:"×",cdot:"·",le:"≤",leq:"≤",ge:"≥",geq:"≥",pm:"±",neq:"≠",pi:"π",quad:"  ",qquad:"   "})[k])
       .replace(/\\%/g,"%").replace(/\\[,;:!]/g," ").replace(/\^\{?2\}?/g,"²").replace(/\^\{?3\}?/g,"³");
@@ -149,6 +159,7 @@ export function normalizeSlideCover(source) {
 
 export function slides(content) {
   const {source,design}=readSlideDesign(content);
+  const coverMode=/^<!--[ \t]*veaix-cover:[ \t]*(spread|panorama|poster)[ \t]*-->[ \t]*$/im.exec(source)?.[1]?.toLowerCase();
   const deck = blocks(normalizeSlideCover(source),true), pages = [], deckTitle=deck.find(b=>b.kind==="title")?.text||"";
   const firstSlide=deck.findIndex(b=>b.kind==="heading" && b.level===2);
   const intro=firstSlide>0 ? deck.splice(0,firstSlide).filter(b=>b.kind!=="title" && b.text).map(b=>b.text) : [];
@@ -185,6 +196,38 @@ export function slides(content) {
       for(const runs of b.kind==="table"?b.rows.flat():[b.runs])for(const run of runs)run.text=slideMath(run.text);
       if(b.runs.length)b.text=plain(b.runs);
     }
+    if(!page.motion && page.items.some(b=>b.kind==="vector" && b.vector.shapes.some(s=>s.step)))page.motion={transition:"none",build:true};
+    if(i>0 && design.kind!=="classic" && page.items.some(b=>b.kind==="vector") && page.items.some(b=>["table","stat"].includes(b.kind))){
+      const main=page.items.filter(b=>["vector","table","stat"].includes(b.kind));
+      const prose=page.items.filter(b=>!main.includes(b));
+      const keep=prose.find(b=>!b.runs.every(r=>r.italic) && lineWidth(b.text)<=150);
+      page.notes.push(...prose.filter(b=>b!==keep).map(slideNote));
+      page.items=[...main,...(keep?[keep]:[])];
+    }
+    if(i>0 && design.kind!=="classic" && page.items.some(b=>b.kind==="art") && page.items.every(b=>["art","paragraph","list","quote","heading"].includes(b.kind))){
+      const copy=page.items.filter(b=>b.kind!=="art");
+      // A plate caption already credits the artwork. Keep two observations large enough to read.
+      const catalogue=b=>/馆藏号|入藏编号|accession\s+(?:no|number)/i.test(b.text);
+      const chosen=copy.filter(b=>!catalogue(b)).slice(0,2);
+      if(!chosen.length && copy.length)chosen.push(copy[0]);
+      page.items=page.items.filter(b=>{
+        if(b.kind==="art" || chosen.includes(b))return true;
+        page.notes.push(slideNote(b));return false;
+      });
+      for(const b of chosen){
+        if(lineWidth(b.text)<=160)continue;
+        const sentence=b.text.match(/^.{8,90}?[。！？.!?](?:\s|$|(?=[\u3400-\u9fff]))/u)?.[0]?.trim();
+        if(sentence && sentence.length<b.text.length){
+          page.notes.push(slideNote(b));
+          let remaining=sentence.length;
+          b.runs=b.runs.flatMap(run=>{
+            if(remaining<=0)return [];
+            const text=run.text.slice(0,remaining);remaining-=text.length;return [{...run,text}];
+          });
+          b.text=sentence;
+        }
+      }
+    }
     const figures=page.items.filter(b=>b.kind==="chart");
     if(i===0 && !figures.length && (page.title===page.deckTitle || /^封面|^cover\b/i.test(page.title)) && page.items.length>1){
       const visual=page.items.find(b=>["art","vector"].includes(b.kind)),subtitle=page.items.find(b=>b!==visual);
@@ -213,6 +256,7 @@ export function slides(content) {
     }
   }
   if(pages.length && intro.length) pages[0].notes.unshift(...intro);
+  if(pages.length){pages[0].coverFeature=coverFeature(pages);pages[0].coverMode=coverMode;}
   return pages;
 }
 const titleFrame = cover => ({x:.77,y:cover?2.05:.65,w:11.75,h:cover?1.92:1.08});
@@ -224,16 +268,39 @@ export function slideGeometry(page,index){
   const title={...titleFrame(cover),fontSize:titleSize};
   const contentTop=cover?4.18:1.92;
   function column(blocks,x,y,w,h){
-    const units=blocks.map(b=>slideItemHeight(b)*(b.kind==="table" || b.kind==="chart"?1:Math.max(1,11.6/w)));
+    const readingColumn=design.kind!=="classic" && w<8 && blocks.every(b=>["paragraph","list","heading","quote"].includes(b.kind));
+    const bodySize=cover?23:20;
+    const units=blocks.map(b=>{
+      if(!readingColumn)return slideItemHeight(b)*(b.kind==="table" || b.kind==="chart"?1:Math.max(1,11.6/w));
+      const size=b.kind==="heading"?23:bodySize;
+      const halfEm=w*72/size*1.9;
+      const lines=b.text.split("\n").reduce((n,line)=>n+Math.max(1,Math.ceil(lineWidth(line)/halfEm)),0);
+      return .22+lines*size/72*1.38;
+    });
     const sum=units.reduce((a,b)=>a+b,0);
     const scale=Math.min(1,h/(sum||1));
     return blocks.map((block,i)=>{
       const height=units[i]*scale;
-      const box={block,x,y,w,h:Math.max(.15,height-.06),fontSize:block.kind==="table"?Math.max(11,15*scale):block.kind==="heading"?23*scale:(cover?23:20)*scale};
+      const size=block.kind==="heading"?23:bodySize;
+      const fontSize=block.kind==="table"?Math.max(11,15*scale):readingColumn?Math.max(16,size*scale):size*scale;
+      const box={block,x,y,w,h:Math.max(.15,height-.06),fontSize};
       y+=height;return box;
     });
   }
+  if(cover && page.coverFeature && !page.items.some(b=>b.kind==="table")){
+    const feature=page.coverFeature;
+    const frames=coverFrames(coverComposition(feature,design.kind,page.coverMode)),{copy,panel}=frames;
+    const rest=page.items.filter(b=>b!==feature);
+    return {cover,...frames,scale:1,feature,items:[...column(rest,copy.x,copy.y,copy.w,copy.h),...(feature.kind==="vector"?[{block:feature,x:panel.x+.34,y:panel.y+.28,w:panel.w-.68,h:panel.h-.98,fontSize:18}]:[])]};
+  }
   const visual=page.items.filter(b=>b.kind==="art" || b.kind==="vector");
+  const sideData=page.items.find(b=>b.kind==="table" || b.kind==="stat");
+  if(!cover && visual.length===1 && sideData && !page.items.some(b=>b.kind==="chart")){
+    const prose=page.items.filter(b=>b!==visual[0] && b!==sideData);
+    const table=sideData.kind==="table";
+    return {cover:false,title,scale:1,items:[{block:visual[0],x:.76,y:1.68,w:6.82,h:4.96,fontSize:16},
+      {block:sideData,x:7.90,y:table?2.20:2.12,w:4.62,h:table?2.72:2.1,fontSize:table?14:40},...column(prose,7.92,table?5.10:4.54,4.61,1.42)]};
+  }
   if(visual.length && visual.length<=2 && !page.items.some(b=>["chart","table"].includes(b.kind))){
     const rest=page.items.filter(b=>!visual.includes(b));
     if(cover && visual.length===1){
@@ -298,7 +365,7 @@ export function slideGeometry(page,index){
   return {cover,title,scale:Math.min(1,4.82/(page.items.reduce((n,b)=>n+slideItemHeight(b),0)||1)),items:column(page.items,.77,contentTop,11.78,cover?2.37:4.82)};
 }
 async function fetchArtwork(id){
-  const response=await fetch("/api/slide-art/met/"+id,{signal:AbortSignal.timeout(22000)});
+  const response=await fetch("/api/slide-art/met/"+id,{signal:AbortSignal.timeout(45000)});
   if(!response.ok)return null;
   const work=await response.json();
   return work.id===id && work.w>0 && work.h>0 && work.data?.startsWith("data:image/jpeg;base64,")?work:null;
@@ -316,9 +383,11 @@ function stampTheme(xml,d){
   return xml.replace(/(<a:majorFont>[\s\S]*?<a:font script="Hans" typeface=")[^"]*/, "$1"+d.head)
     .replace(/(<a:minorFont>[\s\S]*?<a:font script="Hans" typeface=")[^"]*/, "$1"+d.body);
 }
-export async function presentation(content, Library, ZipLibrary,loadArtwork=fetchArtwork) {
+export async function presentation(content, Library, ZipLibrary,loadArtwork=fetchArtwork,loadFonts) {
   const doc = new Library(), pages = slides(content);
-  const d=pages[0]?.design||classicDesign,classic=d.kind==="classic",works=await deckArtwork(pages,loadArtwork);
+  const d=pages[0]?.design||classicDesign,classic=d.kind==="classic";
+  const works=await deckArtwork(pages,loadArtwork);
+  const faces=loadFonts && !classic?await loadFonts(d,content+" "+Array.from(works.values()).filter(Boolean).map(w=>[w.artist,w.title,w.date].join(" ")).join(" ")):[];
   doc.layout="LAYOUT_WIDE"; doc.author="VEAIX"; doc.title=pages[0]?.deckTitle || pages[0]?.title || "演示文稿";
   doc.theme={headFontFace:d.head,bodyFontFace:d.body,lang:"zh-CN"};
   for (const cover of [true,false]) {
@@ -334,8 +403,12 @@ export async function presentation(content, Library, ZipLibrary,loadArtwork=fetc
     const layout=slideGeometry(page,index),{cover,scale}=layout;
     const slide=doc.addSlide({masterName:cover?"VEAIX Cover":"VEAIX Content"});
     let step=0;
+    const notes=[...page.notes];
+    if(layout.feature)drawCoverFeature(slide,doc,layout.feature,d,works,notes,layout.panel);
     const tx=(text,opts)=>slide.addText(text,{isTextBox:true,fontFace:d.body,margin:0,fit:"shrink",color:d.ink,...opts,objectName:stepName(step,opts.objectName||"Text")});
     const rich=rs=>rs.map(r=>({text:r.text,options:{bold:r.bold,italic:r.italic,...(r.link?{hyperlink:{url:r.link}}:{})}}));
+    const titleFont=titleTypeface(page.title,d,faces);
+    const titleRuns=classic?page.title:page.title.split(/([A-Za-z][A-Za-z0-9 .’'-]*[A-Za-z0-9]|[A-Z])/g).filter(Boolean).map(t=>({text:t,options:{fontFace:/^[A-Za-z]/.test(t)?d.latin:titleFont}}));
     const rule=(x,y,w,h,color)=>slide.addShape(doc.ShapeType.rect,{x,y,w,h,line:{transparency:100},fill:{color}});
     if(cover){if(classic)rule(.79,1.70,.70,.065,"E6A877");}
     else{
@@ -351,8 +424,7 @@ export async function presentation(content, Library, ZipLibrary,loadArtwork=fetc
         tx(String(mark.number),{x:mark.x,y:mark.y+.005,w:.46,h:.45,color:"FFFFFF",fontSize:16,bold:true,align:"center",valign:"mid"});
       }
     }
-    tx(page.title,{placeholder:"slideTitle",fontFace:d.head,fontSize:layout.title.fontSize});
-    const notes=[...page.notes];
+    tx(titleRuns,{placeholder:"slideTitle",fontFace:titleFont,fontSize:layout.title.fontSize});
     let nextStep=0;
     for (const {block:b,milestone,focal,...box} of layout.items) {
       step=page.motion?.build?nextStep:0;
@@ -372,8 +444,8 @@ export async function presentation(content, Library, ZipLibrary,loadArtwork=fetc
         }
       }else if(b.kind==="vector"){
         const imageHeight=Math.max(.3,box.h-.57);
-        drawSlideVector(slide,doc,b.vector,{...box,h:imageHeight},cover?{...d,ink:"FFFFFF",accent:"E2B986",secondary:"A6C8D1",paper:d.cover,tint:"526578"}:d,s=>stepName(page.motion?.build?step+s.step:0,s.name));
-        tx(b.vector.caption,{x:box.x,y:box.y+imageHeight+.10,w:box.w,h:.40,fontSize:13,color:cover?"FFFFFF":d.ink,align:"center"});
+        drawSlideVector(slide,doc,b.vector,{...box,h:imageHeight},d,s=>stepName(page.motion?.build?step+s.step:0,s.name));
+        tx(b.vector.caption,{x:box.x,y:box.y+imageHeight+.10,w:box.w,h:.40,fontSize:13,color:d.ink,align:"center"});
       }else if(b.kind==="stat"){
         const numberHeight=Math.min(1.28,box.h*.53);
         tx(b.value,{x:box.x,y:box.y,w:box.w,h:numberHeight,fontFace:d.latin,fontSize:Math.min(66,box.fontSize*1.5),bold:true,color:d.accent});
@@ -398,8 +470,17 @@ export async function presentation(content, Library, ZipLibrary,loadArtwork=fetc
         });
       }else if (b.kind === "table") {
         const numeric=b.rows[0].map((_,j)=>j>0 && b.rows.slice(1).every(r=>/^[\s$€¥(+−–—\d.%-]/.test(plain(r[j]||[]))));
-        const rows=b.rows.map((r,i)=>r.map((c,j)=>({text:rich(c),options:{fill:i===0?d.accent:i%2?d.tint:d.paper,color:i===0?"FFFFFF":d.ink,bold:i===0,align:!classic && numeric[j]?"right":"left"}})));
-        slide.addTable(rows,{...box,objectName:stepName(step,"Table"),colW:columnFractions(b.rows).map(f=>box.w*f),fontFace:d.body,margin:.06*scale,border:{type:"solid",pt:.6,color:classic?"CBD6CE":"D7DADF"},autoPage:false});
+        const hairline={type:"solid",pt:.55,color:"B6C1C0"},hide={type:"none"};
+        const rows=b.rows.map((row,i)=>row.map((cell,j)=>{
+          const header=i===0,subtotal=!header && /^(合计|总计|总额|总收入|total|net sales)$/i.test(plain(row[0]).trim());
+          const numericCell=!header && numeric[j] && /^[\x20-\x7E−–—€¥％]+$/.test(plain(cell));
+          return {text:rich(cell),options:{
+            fill:header?d.tint:d.paper,color:header||subtotal?d.accent:d.ink,bold:header||subtotal,
+            align:numeric[j]?"right":"left",fontFace:numericCell?d.latin:d.body,
+            border:[subtotal?hairline:hide,hide,header?{type:"solid",pt:1.15,color:d.accent}:hairline,hide]
+          }};
+        }));
+        slide.addTable(rows,{...box,objectName:stepName(step,"Table"),colW:columnFractions(b.rows).map(f=>box.w*f),fontFace:d.body,margin:[.07*scale,.10*scale,.07*scale,.10*scale],border:hide,autoPage:false});
       } else {
         const prefix=b.kind==="list" && !milestone ? (b.number ? b.number+". " : "• ") : "";
         tx([...(prefix?[{text:prefix}]:[]),...rich(b.runs)],{...box,fontFace:b.kind==="heading"?d.head:d.body,color:cover?"F1F3F4":d.ink,bold:b.kind==="heading",valign:"top"});
@@ -409,9 +490,9 @@ export async function presentation(content, Library, ZipLibrary,loadArtwork=fetc
     const cited=[...new Set(notes.flatMap(note=>(note.match(/https?:\/\/[^\s<>)\]。，；]+/g)||[]).map(url=>safeLink(url.replace(/[.,;:]+$/,""))).filter(Boolean)))];
     if(cited.length){
       const label=/[\u3400-\u9fff]/.test(page.deckTitle+page.title)?"来源 ":"Sources ";
-      tx([{text:label},...cited.slice(0,8).map((url,i)=>({text:"["+String(i+1)+"] "+(cited.length<=3?new URL(url).hostname.replace(/^www\./,"")+"  ":" "),options:{hyperlink:{url,tooltip:url}}}))],{x:.77,y:6.96,w:10.2,h:.28,fontSize:10,color:cover?"E8EDE6":"53665E"});
+      tx([{text:label},...cited.slice(0,8).map((url,i)=>({text:"["+String(i+1)+"] "+(cited.length<=3?new URL(url).hostname.replace(/^www\./,"")+"  ":" "),options:{hyperlink:{url,tooltip:url}}}))],{x:.77,y:6.96,w:10.2,h:.28,fontSize:10,color:cover && layout.sourcesColor!=="ink"?"E8EDE6":"53665E"});
     }
-    tx((index+1)+" / "+pages.length,{x:11.2,y:7.02,w:1.4,h:.24,fontSize:10,align:"right",color:cover?"E8EDE6":"66756C"});
+    tx((index+1)+" / "+pages.length,{x:11.2,y:7.02,w:1.4,h:.24,fontSize:10,align:"right",color:cover && layout.pageColor!=="ink"?"E8EDE6":"66756C"});
     if (notes.length) slide.addNotes(notes);
   }
   const blob=await doc.write({outputType:"blob",compression:!ZipLibrary});
@@ -425,6 +506,7 @@ export async function presentation(content, Library, ZipLibrary,loadArtwork=fetc
   if(!classic){
     const theme=archive.file("ppt/theme/theme1.xml");
     if(theme)archive.file(theme.name,stampTheme(await theme.async("string"),d));
+    await embedSlideFonts(archive,faces);
   }
   // OPC packages contain parts. Empty directory entries interfere with some co-editing services.
   for(const entry of Object.values(archive.files))if(entry.dir)delete archive.files[entry.name];

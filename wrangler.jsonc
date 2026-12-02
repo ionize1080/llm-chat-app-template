@@ -6,6 +6,7 @@
   "compatibility_date": "2026-10-29",
   "compatibility_flags": ["nodejs_compat", "enable_request_signal", "global_fetch_strictly_public"],
   "build": { "command": "npm run build" },
+  // Heavy presentation rendering runs on Oracle.
   "assets": {
     "binding": "ASSETS",
     "directory": "./public",
@@ -15,7 +16,7 @@
   "browser": { "binding":"SLIDES_BROWSER" },
   "workflows": [{"name":"veaix-deep-research","binding":"RESEARCH","class_name":"DeepResearchWorkflow"}],
   "triggers": {"crons":["* * * * *"]},
-  "vars": { "RESEARCH_STATUS_PUBLIC_KEY": "AAKNFiP0U2FZhJmE8YwYDGYCUDzbeQoJA3JSsjIUDo8=", "AI_GATEWAY_ID": "veaix-chat", "TURNSTILE_SITEKEY": "0x4AAAAAAGZkqtH_nRuRMUIf" },
+  "vars": { "SLIDE_RENDER_ORACLE":"on", "RESEARCH_STATUS_PUBLIC_KEY": "AAKNFiP0U2FZhJmE8YwYDGYCUDzbeQoJA3JSsjIUDo8=", "AI_GATEWAY_ID": "veaix-chat", "TURNSTILE_SITEKEY": "0x4AAAAAAGZkqtH_nRuRMUIf" },
   "secrets": { "required": ["AUTH_SALT", "AUTH_HASH", "BYOK_ENCRYPTION_KEY", "TURNSTILE_SECRET"] },
   "d1_databases": [
     {

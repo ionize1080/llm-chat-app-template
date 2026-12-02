@@ -22,6 +22,7 @@ export function researchState(a,previous) {
     if(history.at(-1)?.stage!==stage || history.at(-1)?.detail!==detail)history.push(entry);
   }
   return {stage,detail,plan:researchPlan(a.plan),searches:count(a.searches),pages:count(a.pages),count:count(a.count),items:count(a.items??a.count),allowance:count(a.allowance)||100,
+    ...(previous?.runtimeReplays?{runtimeReplays:previous.runtimeReplays}:{}),
     ...(a.cache?{cache:{...Object.fromEntries(["searchHits","searchRequests","pageHits","pageRequests","inputTokens","cachedTokens","reportedCalls"].map(k=>[k,count(a.cache[k])])),...(a.cache.reportedModel?{reportedModel:short(a.cache.reportedModel,180)}:{})}}:{}),history:history.slice(-200)};
 }
 export function savedResearchState(value){

@@ -18,13 +18,18 @@ function dimensions(bytes){
   return null;
 }
 function unavailable(status){return Response.json({error:"馆藏图像暂不可用。"},{status,headers:{"Cache-Control":"no-store"}});}
-export async function museumArt(id,{fetcher=fetch,cache,signal}={}){
+export async function museumArt(id,{fetcher=fetch,cache,signal,relay}={}){
   if(!/^[1-9]\d{0,7}$/.test(id))return unavailable(404);
   const cacheKey=new Request("https://llm.veaix.com/api/slide-art/met/"+id);
   const hit=await cache?.match(cacheKey);
   if(hit)return hit;
+  if(relay){
+    const timeout=AbortSignal.timeout(22000);
+    const result=await relay(id,signal?AbortSignal.any([signal,timeout]):timeout).catch(()=>null);
+    if(result){if(cache)await cache.put(cacheKey,result.clone()).catch(()=>{});return result;}
+  }
   const timeout=AbortSignal.timeout(14000);
-  const options={redirect:"error",signal:signal?AbortSignal.any([signal,timeout]):timeout};
+  const options={redirect:"manual",signal:signal?AbortSignal.any([signal,timeout]):timeout};
   try{
     const catalog=await fetcher("https://collectionapi.metmuseum.org/public/collection/v1/objects/"+id,options);
     if(!catalog.ok)return unavailable(catalog.status===404?404:502);

@@ -1,0 +1,16 @@
+[Unit]
+Description=VEAIX presentation fonts and museum images
+After=network-online.target
+[Service]
+ExecStart=/usr/bin/python3 /opt/veaix-slide-assets/slide_assets.py
+DynamicUser=yes
+StateDirectory=veaix-slide-assets
+Restart=on-failure
+RestartSec=4s
+MemoryMax=360M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

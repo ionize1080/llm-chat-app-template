@@ -29,9 +29,9 @@ const serifRoot="node_modules/@fontsource-variable/noto-serif-sc";
 await fs.cp(serifRoot+"/files","public/vendor/slide-serif",{recursive:true});
 await fs.copyFile(serifRoot+"/LICENSE","public/vendor/OFL-slide-serif.txt");
 const serifCSS=await fs.readFile(serifRoot+"/wght.css","utf8");
-const faces=[["SimSun","Songti SC"],["KaiTi","Kaiti SC"]].map(([face,alternate])=>
+const faces=[["Noto Serif SC","Source Han Serif SC"],["SimSun","Songti SC"],["KaiTi","Kaiti SC"]].map(([face,alternate])=>
   serifCSS.replaceAll("Noto Serif SC Variable",face).replaceAll("url(./files/",'local("'+face+'"), local("'+alternate+'"), url(./slide-serif/'));
-for(const [face,alternate] of [["Microsoft YaHei","PingFang SC"],["DengXian","Microsoft YaHei"]]){
+for(const [face,alternate] of [["Noto Sans SC","Source Han Sans SC"],["Microsoft YaHei","PingFang SC"],["DengXian","Microsoft YaHei"]]){
   for(const [weight,file] of [[400,"Regular"],[700,"Bold"]])faces.push('@font-face{font-family:"'+face+'";font-weight:'+weight+';src:local("'+face+(weight===700?' Bold':'')+'"),local("'+alternate+'"),url(./pdf-'+file+'.otf) format("opentype");font-display:swap}');
 }
 await fs.writeFile("public/vendor/slide-fonts.css",faces.join("\n"));

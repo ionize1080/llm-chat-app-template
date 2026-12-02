@@ -18,7 +18,9 @@ import { manageConnections, connectionCards, resolveConnection } from "./connect
 import { fileInstructions, requestedFormat } from "./file-format.mjs";
 import { previewShell } from "./preview.mjs";
 import { museumArt } from "./museum-art.mjs";
+import {slideFont,tunnelArtwork} from "./slide-origin.mjs";
 import { harnessRequest } from "./research-harness.mjs";
+import {consumeRenderTicket,originSlideImages,verifyPath} from "./oracle-render.mjs";
 import { sourceCards } from "./research.mjs";
 import { activeResearch } from "./research-config.mjs";
 import { jobError,createJob,getJob,jobMessage,controlJob,hydrateJobs,jobMinutes,setJobMinutes,maintainResearch,removeResearchInstances } from "./research-jobs.mjs";
@@ -184,7 +186,7 @@ async function moderate(env, messages) {
   return cleanAnswer(extractText(result)).trim() === "ALLOW";
 }
 async function slideArtwork(env,id,cn,signal){
-  const result=await museumArt(id,{cache:globalThis.caches?.default,signal});
+  const result=await museumArt(id,{cache:globalThis.caches?.default,signal,relay:tunnelArtwork});
   if(result.ok && cn){
     const work=await result.clone().json();
     if(!(await moderate(env,[{role:"user",content:work.title,image:work.data}])))return json({error:REFUSAL},403);
@@ -330,8 +332,21 @@ async function researchRoute(env,input,owner,signal){
 export const researchServices={
   moderate,failure:publicFailure,
   async renderSlides(env,content,indices,signal,cn){
+    if(env.SLIDE_RENDER_ORACLE==="on"){
+      try{return await originSlideImages(env,content,indices,signal,id=>slideArtwork(env,id,cn,signal));}
+      catch(err){signal.throwIfAborted();console.warn({event:"oracle_slide_capture_unavailable",type:err.name,status:err.originStatus||err.status||0});}
+    }
     const {renderSlides}=await import("./render-slides.mjs");
-    return renderSlides(env,content,indices,signal,id=>slideArtwork(env,id,cn,signal));
+    try{return await renderSlides(env,content,indices,signal,id=>slideArtwork(env,id,cn,signal),spec=>slideFont(spec,signal,globalThis.caches?.default));}
+    catch(err){
+      signal.throwIfAborted();console.warn({event:"slide_capture_unavailable",type:err.name||"Error"});
+      throw Object.assign(Error("页面截图暂时不可用，已保留演示稿。"),{status:503});
+    }
+  },
+  async artDirection(env,input,owner,signal,deadline,onUsage){
+    const decide=await this.decision(env,input,owner,signal,deadline,onUsage);
+    const {planDeckDesign}=await import("./slide-direction.mjs");
+    return planDeckDesign(env,input,decide);
   },
   async decision(env,input,owner,signal,deadline,onUsage){
     const {model,remote}=await researchRoute(env,input,owner,signal);
@@ -357,12 +372,13 @@ async function startResearch(request,env,b,legacy=false){
   const context=anchored.messages.filter(m=>m.content && !m.error && !m.picture).slice(-24);
   while(context.length>1 && context[0].role!=="user")context.shift();
   const messages=validMessages(context),last=messages.at(-1),cn=isCN(request);
-  if(searchIntent(last.content).optOut)throw jobError("这个问题要求关闭联网，请使用标准对话。");
+  const composeOnly=b.composeOnly===true && requestedFormat(last.content.split("<uploaded_document")[0],b.format)==="pptx";
+  if(!composeOnly && searchIntent(last.content).optOut)throw jobError("这个问题要求关闭联网，请使用标准对话。");
   const {model}=await selectModel(env,b.model,EMAIL,request.signal);
   if(messages.some(m=>m.image) && !model.vision)throw jobError("当前模型不支持图片，请选择标有「识图」的模型。");
   if(cn && (record.messages.some(m=>forbidden(m.content)) || !(await moderate(env,messages))))throw jobError(REFUSAL,400);
   const format=requestedFormat(last.content.split("<uploaded_document")[0],b.format)||"md";
-  const input={model:model.id,route:await routeOf(model),vision:!!model.vision,conversationId:conversation,format,effort:b.effort||(effortLevels(model).includes("high")?"high":""),engine:b.searchEngine,cn,origin:new URL(request.url).origin,messages};
+  const input={model:model.id,route:await routeOf(model),vision:!!model.vision,conversationId:conversation,format,composeOnly,effort:b.effort||(effortLevels(model).includes("high")?"high":""),engine:b.searchEngine,cn,origin:new URL(request.url).origin,messages};
   record.messages.push({role:"assistant",content:"",model:model.name,format,primaryFormat:format,research:true,researchJobId:id});
   const result=await createJob(env,EMAIL,conversation,id,revision,record,input);
   if(!legacy)return json(result,202);
@@ -568,6 +584,7 @@ export default {
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
     if (path === "/api/artifact-preview" && request.method === "GET") return previewShell();
     try {
+      if(path===verifyPath)return await consumeRenderTicket(request,env);
       if(path.startsWith("/api/internal/research/"))return await harnessRequest(request,env,researchServices);
       if (
         !["GET", "HEAD"].includes(request.method) &&
@@ -590,6 +607,11 @@ export default {
         if(!user && !(await guestExpiry(request,env)))return json({error:"请验证访客身份或登录后查看馆藏图片。"},403);
         await rate(env.RATE,"museum:"+ip);
         return await slideArtwork(env,art[1],isCN(request),request.signal);
+      }
+      if(path==="/api/slide-font" && request.method==="POST"){
+        if(!user && !(await guestExpiry(request,env)))return json({error:"请验证访客身份或登录后加载字体。"},403);
+        const spec=await readJSON(request,40000);
+        return slideFont(spec,request.signal,globalThis.caches?.default,()=>rate(env.RATE,"slide-font:"+ip+":"+spec.family+":"+spec.weight));
       }
       if(path==="/api/documents/pdf" && request.method==="POST"){
         if(!user && !(await guestExpiry(request,env)))return json({error:"请验证访客身份或登录后生成公式 PDF。"},403);

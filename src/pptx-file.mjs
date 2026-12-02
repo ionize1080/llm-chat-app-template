@@ -1,4 +1,32 @@
 import {presentation} from "./office.mjs";
+import {deckFonts} from "./slide-fonts.mjs";
+import {slideTypeLabels,withSlideType} from "./slide-design.mjs";
+function preferenceKey(content){
+  let hash=2166136261;
+  for(let i=0;i<content.length;i++)hash=Math.imul(hash^content.charCodeAt(i),16777619);
+  return "veaix:ppt-type:"+content.length+":"+(hash>>>0).toString(36);
+}
+const typeChoices=new Map();
+const revisions=new Map();
+export function deckDraft(content,replacement){
+  const key=preferenceKey(content)+":draft";
+  if(replacement!==undefined){
+    revisions.set(key,replacement);
+    try{if(replacement!==content)localStorage.setItem(key,replacement);else localStorage.removeItem(key);}catch{}
+    return replacement;
+  }
+  try{return revisions.get(key)??localStorage.getItem(key)??content;}catch{return revisions.get(key)??content;}
+}
+export function deckTypeChoice(content,type){
+  const key=preferenceKey(content);
+  if(type!==undefined){
+    type=Object.hasOwn(slideTypeLabels,type)?type:"";
+    typeChoices.set(key,type);
+    try{if(type)localStorage.setItem(key,type);else localStorage.removeItem(key);}catch{}
+    return type;
+  }
+  try{return typeChoices.get(key)??localStorage.getItem(key)??"";}catch{return typeChoices.get(key)||"";}
+}
 let loading;
 export function office() {
   if (!loading) loading=new Promise((resolve,reject)=>{
@@ -18,8 +46,9 @@ function slideFonts(){
   return fonts;
 }
 export function pptxFile(content){
+  content=withSlideType(deckDraft(content),deckTypeChoice(content));
   if(current?.content===content)return current.blob;
-  const entry={content,blob:office().then(()=>presentation(content,window.PptxGenJS,window.JSZip))};
+  const entry={content,blob:office().then(()=>presentation(content,window.PptxGenJS,window.JSZip,undefined,deckFonts))};
   current=entry;
   entry.blob.catch(()=>{if(current===entry)current=undefined;});
   return entry.blob;

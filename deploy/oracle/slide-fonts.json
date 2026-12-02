@@ -1,0 +1,85 @@
+{
+  "Noto Sans SC": [
+    "notosanssc",
+    "NotoSansSC[wght].ttf"
+  ],
+  "Noto Serif SC": [
+    "notoserifsc",
+    "NotoSerifSC[wght].ttf"
+  ],
+  "LXGW WenKai TC": [
+    "lxgwwenkaitc",
+    "LXGWWenKaiTC-Regular.ttf",
+    "LXGWWenKaiTC-Bold.ttf"
+  ],
+  "ZCOOL XiaoWei": [
+    "zcoolxiaowei",
+    "ZCOOLXiaoWei-Regular.ttf"
+  ],
+  "Ma Shan Zheng": [
+    "mashanzheng",
+    "MaShanZheng-Regular.ttf"
+  ],
+  "IBM Plex Mono": [
+    "ibmplexmono",
+    "IBMPlexMono-Regular.ttf",
+    "IBMPlexMono-Bold.ttf"
+  ],
+  "IBM Plex Sans": [
+    "ibmplexsans",
+    "IBMPlexSans[wdth,wght].ttf"
+  ],
+  "Source Serif 4": [
+    "sourceserif4",
+    "SourceSerif4[opsz,wght].ttf"
+  ],
+  "Literata": [
+    "literata",
+    "Literata[opsz,wght].ttf"
+  ],
+  "Cormorant Garamond": [
+    "cormorantgaramond",
+    "CormorantGaramond[wght].ttf"
+  ],
+  "Fraunces": [
+    "fraunces",
+    "Fraunces[SOFT,WONK,opsz,wght].ttf"
+  ],
+  "Space Grotesk": [
+    "spacegrotesk",
+    "SpaceGrotesk[wght].ttf"
+  ],
+  "Libre Baskerville": [
+    "librebaskerville",
+    "LibreBaskerville[wght].ttf"
+  ],
+  "Lora": [
+    "lora",
+    "Lora[wght].ttf"
+  ],
+  "ZCOOL QingKe HuangYou": [
+    "zcoolqingkehuangyou",
+    "ZCOOLQingKeHuangYou-Regular.ttf"
+  ],
+  "ZCOOL KuaiLe": [
+    "zcoolkuaile",
+    "ZCOOLKuaiLe-Regular.ttf"
+  ],
+  "Long Cang": [
+    "longcang",
+    "LongCang-Regular.ttf"
+  ],
+  "Barlow Condensed": [
+    "barlowcondensed",
+    "BarlowCondensed-Regular.ttf",
+    "BarlowCondensed-Bold.ttf"
+  ],
+  "EB Garamond": [
+    "ebgaramond",
+    "EBGaramond[wght].ttf"
+  ],
+  "Atkinson Hyperlegible Next": [
+    "atkinsonhyperlegiblenext",
+    "AtkinsonHyperlegibleNext[wght].ttf"
+  ]
+}

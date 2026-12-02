@@ -711,7 +711,7 @@ async function launchResearch(response,selected,priorSubmission) {
   try {
     await pendingSave;
     let target=priorSubmission?.conversationId || id;
-    const body={jobId,model:selected.id,format:response.format,effort:$("#effort").value,searchEngine:$("#search-engine").value};
+    const body={jobId,model:selected.id,format:response.format,composeOnly:response.composeOnly===true,effort:$("#effort").value,searchEngine:$("#search-engine").value};
     const sendJob=async()=>{
       body.conversationId=target;body.revision=revisions.get(target)??null;
       body.record={title:promptText(messages[0]).slice(0,36),model:selected.id,mode:"chat",messages:messages.slice(0,-1).map(target===id?historyMessage:copyForFork)};
@@ -769,7 +769,7 @@ async function generate(retry = false) {
     renderAttachment();
   }
   const selected = models.find((m) => m.id === modelSelect.value) || models[0];
-  const research=mode==="chat" && !!user && (deepResearch || previousAnswer?.research===true) && !searchIntent(promptText(messages.at(-1))).optOut;
+  const research=mode==="chat" && !!user && (deepResearch || previousAnswer?.research===true && previousAnswer?.researchState?.taskKind!=="slides") && !searchIntent(promptText(messages.at(-1))).optOut;
   const search=mode==="chat" && (useSearch || research);
   const response = {
     role: "assistant",
@@ -784,7 +784,10 @@ async function generate(retry = false) {
   if(research)response.primaryFormat=response.format;
   messages.push(response);
   canvas.beginTurn(id + "/" + (messages.length-1) + "/");
-  if(research){await launchResearch(response,selected,previousAnswer?.submission);return;}
+  if(research || (user && mode==="chat" && response.format==="pptx")){
+    response.composeOnly=!research && (!search || searchIntent(promptText(messages.at(-2))).optOut);
+    await launchResearch(response,selected,previousAnswer?.submission);return;
+  }
   busy = true;
   controller = new AbortController();
   enable();
@@ -805,7 +808,7 @@ async function generate(retry = false) {
   const waitClock = setInterval(()=>showElapsed($("#messages .message:last-child .wait-time"),response.startedAt),1000);
   const activeController = controller;
   const resetTimeout = duration => { clearTimeout(timeout); timeout = setTimeout(() => activeController.abort("timeout"), duration); };
-  resetTimeout(mode === "chat" ? 510000 : 180000);
+  resetTimeout(mode === "chat" ? 16*60000 : 180000);
   try {
     if (mode === "image") {
       const r = await api("/api/image", {
@@ -871,7 +874,7 @@ async function generate(retry = false) {
         if (typeof obj.summary === "string") response.summary = ((response.summary || "") + obj.summary).slice(0,12000);
         const delta = extractText(obj);
         response.content += delta;
-        if (delta) resetTimeout(150000);
+        resetTimeout(150000);
         if (Array.isArray(obj.sources)) response.sources = obj.sources;
         if (obj.warning) showNotice(String(obj.warning));
         if (obj.truncated) response.truncated=true;

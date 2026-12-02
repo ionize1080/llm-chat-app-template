@@ -54,15 +54,17 @@ export function initResearchClient({api,context,repaint,refreshHistory,notify,op
   }
   function controls(m){
     const job=m.researchJob,box=document.createElement("div");box.className="research-job";
-    const label=document.createElement("strong");label.textContent=statusLabels[job.status]||"深度研究";box.append(label);
+    const deck=m.researchState?.taskKind==="slides";
+    const deckLabels={running:"正在后台制作 PPT",queued:"PPT 已进入队列",completed:"PPT 已完成",paused:"制作已暂停",interrupted:"制作已中断",timed_out:"已达到制作时限"};
+    const label=document.createElement("strong");label.textContent=(deck && deckLabels[job.status])||statusLabels[job.status]||"深度研究";box.append(label);
     const time=document.createElement("small");time.dataset.jobClock=m.researchJobId;time.textContent=clockText(job);box.append(time);
     const button=(name,action)=>{const b=document.createElement("button");b.type="button";b.dataset.researchAction=m.researchJobId+":"+name;b.textContent=name;b.onclick=action;box.append(b);};
     if(job.status==="awaiting_approval"){
       const note=document.createElement("p");note.textContent="已使用 "+m.researchState.items+" 项资料。"+m.researchState.detail+"。请在 "+new Date(job.deadline).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})+" 前确认，逾时将用现有资料完成报告。";box.append(note);
       button("批准下一批 100 项",()=>control(m,"approve"));button("用现有资料完成",()=>control(m,"finish"));
     }
-    if(activeResearch(job.status))button("暂停研究",()=>control(m,"pause"));
-    if(resumableResearch(job.status))button("继续研究",()=>control(m,"resume"));
+    if(activeResearch(job.status))button(deck?"暂停制作":"暂停研究",()=>control(m,"pause"));
+    if(resumableResearch(job.status))button(deck?"继续制作":"继续研究",()=>control(m,"resume"));
     if(job.status==="timed_out")button("调整时限",openSettings);
     if(job.status==="completed" && m.researchState?.count>0 && !m.researchState.pages){
       const note=document.createElement("small");note.className="research-coverage";note.textContent="报告依据搜索摘要，网页正文未能读取。";box.append(note);

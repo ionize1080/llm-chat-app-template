@@ -18,7 +18,7 @@ function parsePath(source){
   return commands.length>1?commands:null;
 }
 export function vectorSpec(input){
-  if(!input || typeof input.caption!=="string" || !input.caption.trim() || !Array.isArray(input.shapes) || !input.shapes.length || input.shapes.length>48)return null;
+  if(!input || typeof input.caption!=="string" || !input.caption.trim() || !Array.isArray(input.shapes) || !input.shapes.length || input.shapes.length>96)return null;
   const shapes=[];
   for(const s of input.shapes){
     if(!s || !["path","rect","ellipse","text"].includes(s.type))return null;
@@ -28,9 +28,13 @@ export function vectorSpec(input){
       const commands=parsePath(s.d);if(!commands)return null;
       shapes.push({type:s.type,commands,...style});continue;
     }
-    if(!finite(s.x,extent.w)||!finite(s.y,extent.h)|| !(s.w>0 && s.h>0) || !finite(s.w,extent.w-s.x)||!finite(s.h,extent.h-s.y))return null;
+    if(!finite(s.x,extent.w)||!finite(s.y,extent.h))return null;
     if(s.type==="text" && (typeof s.text!=="string" || !s.text.trim() || s.text.length>100))return null;
-    shapes.push({type:s.type,x:s.x,y:s.y,w:s.w,h:s.h,text:s.text,size:finite(s.size,32)?Math.max(s.size,12):16,...style});
+    const size=finite(s.size,32)?Math.max(s.size,12):16;
+    const w=s.w??(s.type==="text"?Math.min(extent.w-s.x,Math.max(7,Array.from(s.text).length*3.4+4)):0);
+    const h=s.h??(s.type==="text"?Math.min(extent.h-s.y,Math.max(7,size*.56)):0);
+    if(!(w>0 && h>0) || !finite(w,extent.w-s.x+.00001)||!finite(h,extent.h-s.y+.00001))return null;
+    shapes.push({type:s.type,x:s.x,y:s.y,w,h,text:s.text,size,...style});
   }
   return {caption:input.caption.trim().slice(0,220),shapes};
 }

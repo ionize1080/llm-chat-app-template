@@ -1,3 +1,5 @@
+CREATE TABLE IF NOT EXISTS slide_render_tickets (id TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS slide_render_ticket_expiry ON slide_render_tickets(expires);
 CREATE TABLE IF NOT EXISTS research_preferences (owner TEXT PRIMARY KEY, minutes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL);

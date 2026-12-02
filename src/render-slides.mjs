@@ -20,7 +20,7 @@ export async function acquireBrowser(binding,signal){
 
 // The browser only sees our packaged renderer and the current report. Resolve
 // assets from this exact Worker version, even on a preview deployment.
-export async function renderSlides(env,content,indices,signal,loadArtwork){
+export async function renderSlides(env,content,indices,signal,loadArtwork,loadFont){
   signal.throwIfAborted();
   const browser=await acquireBrowser(env.SLIDES_BROWSER,signal);
   const close=()=>browser.close().catch(()=>{});
@@ -36,6 +36,10 @@ export async function renderSlides(env,content,indices,signal,loadArtwork){
       try{
         const url=new URL(request.url());
         if(request.url()===entry)return await request.respond({status:200,contentType:"text/html; charset=utf-8",body:'<!doctype html><meta charset="utf-8"><style>*{box-sizing:border-box}html,body,#page{width:100%;height:100%;margin:0;overflow:hidden;background:white}</style><div id="page"></div>'});
+        if(url.origin===origin && url.pathname==="/api/slide-font" && request.method()==="POST" && loadFont){
+          const result=await loadFont(JSON.parse(request.postData()||"null"));
+          return await request.respond({status:result.status,contentType:"application/vnd.ms-fontobject",body:new Uint8Array(await result.arrayBuffer())});
+        }
         const art=url.origin===origin && /^\/api\/slide-art\/met\/([1-9]\d{0,7})$/.exec(url.pathname);
         if(art && loadArtwork){
           const result=await loadArtwork(art[1]);

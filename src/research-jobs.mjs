@@ -27,7 +27,7 @@ export async function setJobMinutes(db,owner,minutes){
   return minutes;
 }
 export function jobMessage(row){
-  return {role:"assistant",research:true,search:true,searched:JSON.parse(row.progress).searches>0,researchJobId:row.id,
+  return {role:"assistant",research:true,search:JSON.parse(row.progress).taskKind!=="slides",searched:JSON.parse(row.progress).searches>0,researchJobId:row.id,
     researchJob:{status:row.status,executor:row.executor,generation:row.generation,minutes:row.minutes,spent:row.spent,started:row.started,deadline:row.deadline,updated:row.updated},
     researchState:JSON.parse(row.progress),sources:JSON.parse(row.sources),content:row.answer,summary:row.summary,error:row.error};
 }
@@ -52,6 +52,13 @@ export async function dispatchJob(env,row){
 async function dispatchOrQueue(env,row){
   try{await dispatchJob(env,row);}catch{console.warn({event:"research_dispatch_deferred"});}
 }
+export async function recoverRuntime(env,row){
+  const now=Date.now(),db=env.DB;
+  const next=await db.prepare("UPDATE research_jobs SET status='queued',executor="+availableExecutor+",generation=generation+1,step_no=0,lease='',lease_until=0,advancing=0,progress=json_set(progress,'$.runtimeReplays',coalesce(json_extract(progress,'$.runtimeReplays'),0)+1,'$.detail','正在从已保存的步骤恢复'),updated=max(updated+1,?) WHERE id=? AND generation=? AND status IN ('queued','running') AND deadline>? AND coalesce(json_extract(progress,'$.runtimeReplays'),0)<2 RETURNING id,generation,executor")
+    .bind(now-75000,now,row.id,row.generation,now).first();
+  if(next){await dispatchOrQueue(env,next);return;}
+  await stopJob(db,row,"interrupted","后台执行中断，已保存的步骤可以继续。");
+}
 export async function createJob(env,owner,conversation,id,revision,record,input){
   if(!researchId(conversation) || !researchId(id) || (revision!==null && !Number.isSafeInteger(revision)))throw jobError("研究任务或对话版本无效。");
   const db=env.DB,loadExisting=async()=>{
@@ -63,7 +70,7 @@ export async function createJob(env,owner,conversation,id,revision,record,input)
     return {job:jobMessage(row),conversationId:conversation,revision:chat.updated};
   };
   const existing=await loadExisting();if(existing)return existing;
-  const minutes=await jobMinutes(db,owner),now=Date.now(), progress=JSON.stringify(researchState({stage:"research-plan"}));
+  const minutes=await jobMinutes(db,owner),now=Date.now(), progress=JSON.stringify({...researchState({stage:input.composeOnly?"research-synthesis":"research-plan"}),...(input.composeOnly?{taskKind:"slides"}:{})});
   const data=JSON.stringify(record), stored=await pack(input);
   const chat=revision===null?db.prepare("INSERT INTO conversations(id,title,data,updated) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING").bind(conversation,record.title,data,now):
     db.prepare("UPDATE conversations SET title=?,data=?,updated=max(updated+1,?) WHERE id=? AND updated=?").bind(record.title,data,now,conversation,revision);
@@ -115,7 +122,7 @@ export async function removeResearchInstances(env,rows){
 }
 export async function maintainResearch(env){
   const now=Date.now(),db=env.DB;
-  await db.prepare("DELETE FROM research_harness_nonces WHERE expires<?").bind(now).run();
+  await db.batch([db.prepare("DELETE FROM research_harness_nonces WHERE expires<?").bind(now),db.prepare("DELETE FROM slide_render_tickets WHERE expires<?").bind(now)]);
   // A dead process can leave an in-flight step. Fence its generation before
   // replaying the last durable cursor on the alternate executor.
   const waiting=await db.prepare("SELECT id,owner,generation FROM research_jobs WHERE status='awaiting_approval' AND deadline<=? ORDER BY deadline LIMIT 50").bind(now).all();
@@ -129,7 +136,7 @@ export async function maintainResearch(env){
     try{
       if(row.status==="queued"){await dispatchJob(env,row);continue;}
       const run=await env.RESEARCH.get(workflowId(row.id,row.generation)),state=await run.status();
-      if(["errored","terminated","complete"].includes(state.status))await stopJob(db,row,"interrupted","后台执行已中断，可以从已保存的步骤继续。");
+      if(["errored","terminated","complete"].includes(state.status))await recoverRuntime(env,row);
     }catch{console.warn({event:"research_reconcile_deferred"});}
   }
 }
