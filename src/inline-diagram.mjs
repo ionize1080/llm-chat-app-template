@@ -5,7 +5,7 @@ import {icon} from "./icons.mjs";
 const svgNS = "http://www.w3.org/2000/svg";
 const svgNode = tag => document.createElementNS(svgNS,tag);
 const color = name => name === "none" ? "none" : "var(--diagram-"+name+")";
-const tags = {point:"circle",label:"foreignObject",label3d:"foreignObject",sphere3d:"circle",line3d:"line",polygon3d:"polygon",polyline3d:"polyline"};
+const tags = {point:"circle",label:"foreignObject",label3d:"foreignObject",sphere3d:"circle",disk3d:"path",line3d:"line",polygon3d:"polygon",polyline3d:"polyline"};
 let sequence = 0;
 
 function diagramDefinitions(defs) {
@@ -56,6 +56,7 @@ function drawingNode(element, unit, definition) {
     node.setAttribute("stroke-width",element.strokeWidth);
     node.setAttribute("fill",element.type === "sphere3d" && element.fill !== "none" ? definition("sphere",element.fill) : color(element.fill));
     node.setAttribute("fill-opacity",element.fillOpacity);
+    if (element.type === "disk3d") node.setAttribute("fill-rule","evenodd");
     if (element.dashed) node.setAttribute("stroke-dasharray","4 4");
     if (element.type === "point") node.setAttribute("r",2.7*unit);
     if (element.arrow) {

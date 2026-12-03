@@ -79,7 +79,8 @@ const fields = new Map([
   ["rect", ["x","y","width","height"]], ["point", ["x","y"]], ["label", ["x","y"]],
   ["polygon", []], ["polyline", []], ["path", []],
 ]);
-const spatial = new Set(["line3d","sphere3d","polygon3d","polyline3d","label3d"]);
+const spatial = new Set(["line3d","sphere3d","disk3d","polygon3d","polyline3d","label3d"]);
+const planes = new Map([["xy",[[1,0,0],[0,1,0]]],["xz",[[1,0,0],[0,0,1]]],["yz",[[0,1,0],[0,0,1]]]]);
 const paints = new Set(["ink","muted","accent","red","blue","gold","violet","green","none"]);
 const bounded = (value, fallback, max) => finite(value) ? Math.max(0,Math.min(max,value)) : fallback;
 const caption = (value, limit) => typeof value === "string" ? value.trim().slice(0,limit) : "";
@@ -106,17 +107,18 @@ function readElement(item, scalar) {
   let world = null;
   if (spatial.has(type)) {
     const points = type === "line3d" ? [item.from,item.to] :
-      type === "sphere3d" || type === "label3d" ? [item.at] : item.points;
+      ["sphere3d","disk3d","label3d"].includes(type) ? [item.at] : item.points;
     if (!Array.isArray(points) || !points.length || points.length > 240) invalid();
     world = points.map(point => {
       if (!Array.isArray(point) || point.length !== 3) invalid();
       return point.map(scalar);
     });
-    if (type === "sphere3d") attrs.r = scalar(item.r);
+    if (type === "sphere3d" || type === "disk3d") attrs.r = scalar(item.r);
+    if (type === "disk3d") attrs.inner = scalar(item.inner ?? 0);
   }
   const stroke = paints.has(item.stroke) ? item.stroke : "ink";
   const solid = type === "point" || type === "sphere3d";
-  return {type,attrs,world,tex,text,anchor:["start","end"].includes(item.anchor) ? item.anchor : "middle",
+  return {type,attrs,world,tex,text,plane:planes.get(item.plane ?? "xz"),anchor:["start","end"].includes(item.anchor) ? item.anchor : "middle",
     dx:finite(item.dx) ? item.dx : 0,dy:finite(item.dy) ? item.dy : 0,
     arrow:["start","end","both"].includes(item.arrow) ? item.arrow : "",
     stroke,fill:paints.has(item.fill) ? item.fill : solid ? stroke : "none",
@@ -176,6 +178,21 @@ export function projection(camera,t,yawOffset,pitchOffset) {
   };
 }
 
+function diskPath({r,inner},center,plane,project,scale) {
+  if (!plane || inner<0 || inner>r) return null;
+  const origin = project([0,0,0]);
+  const [[ax,ay],[bx,by]] = plane.map(axis=>project(axis).slice(0,2).map((value,i)=>value-origin[i]));
+  const [x,y] = center;
+  if (Math.abs(ax*by-ay*bx) < scale*scale*1e-8) {
+    // At an edge-on view the SVG transform is singular. Draw its diameter.
+    const a=Math.hypot(ax,ay), b=Math.hypot(bx,by), radius=r*Math.hypot(a,b);
+    const dx=radius*(a>b?ax/a:bx/b), dy=radius*(a>b?ay/a:by/b);
+    return {d:"M "+(x-dx)+" "+(y-dy)+" L "+(x+dx)+" "+(y+dy),transform:""};
+  }
+  const circle = radius => radius ? "M "+radius+" 0 a "+radius+" "+radius+" 0 1 1 "+(-2*radius)+" 0 a "+radius+" "+radius+" 0 1 1 "+(2*radius)+" 0 Z" : "";
+  return {d:circle(r)+" "+circle(inner),transform:"matrix("+[ax,ay,bx,by,x,y].join(" ")+")"};
+}
+
 export function positioned(element,t,project,scale) {
   const attrs = {};
   for (const [name,expr] of Object.entries(element.attrs)) {
@@ -189,6 +206,10 @@ export function positioned(element,t,project,scale) {
     if (!points.every(p => p.every(finite))) return null;
     depth = points.reduce((sum,p) => sum+p[2],0)/points.length;
     const [x,y] = points[0];
+    if (element.type === "disk3d") {
+      const path = diskPath(attrs,points[0],element.plane,project,scale);
+      return path ? {attrs:path,depth} : null;
+    }
     if (element.type === "sphere3d") Object.assign(attrs,{cx:x,cy:y,r:attrs.r*scale});
     else if (element.type === "label3d") Object.assign(attrs,{x:x+element.dx,y:y+element.dy});
     else if (element.type === "line3d") Object.assign(attrs,{x1:x,y1:y,x2:points[1][0],y2:points[1][1]});

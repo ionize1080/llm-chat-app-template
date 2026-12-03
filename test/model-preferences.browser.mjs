@@ -814,6 +814,22 @@ test("a requested diagram missing from the model response is supplied before sav
   assert.equal(requests[1].search,false); await page.locator(".inline-diagram").getByRole("slider").waitFor();
 });
 
+test("3D annular sections have a transparent hole that grows with the parameter and rotates with the camera",async()=>{
+  await visit(page); await login(page);
+  const scene={viewBox:[0,0,230,180],camera:{yaw:0,pitch:0,scale:45,origin:[115,90]},parameter:{label:"z/R",min:0,max:1,value:0.25},
+    elements:[{type:"disk3d",at:[0,0,0],r:1,inner:"t",plane:"xy",fill:"blue",fillOpacity:1}]};
+  await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-diagram\n"+JSON.stringify(scene)+"\n~~~"})+"\n\ndata: [DONE]\n\n"}));
+  await page.locator("#input").fill("画一个动态圆环"); await page.locator("#input").press("Enter");
+  const svg=page.locator(".diagram-rotatable"),ring=svg.locator('path[fill-rule="evenodd"]'),slider=page.locator(".inline-diagram input");
+  await ring.waitFor();
+  const contains=point=>ring.evaluate((path,x)=>path.isPointInFill(new DOMPoint(x,0)),point);
+  assert(!(await contains(0)));assert(await contains(0.7));
+  await slider.focus();await slider.press("End");assert(!(await contains(0.7)));
+  await slider.press("Home");assert(await contains(0));
+  const before=await ring.getAttribute("transform");await svg.focus();await svg.press("ArrowRight");
+  assert.notEqual(await ring.getAttribute("transform"),before);
+});
+
 test("Word preview uses the exported .docx pages with a live link and scales on a narrow canvas",async()=>{
   await visit(page);await login(page);
   const content="# 中文报告\n\n## 第一页\n\n| 产品 | 价格 |\n| --- | ---: |\n| 样本 | 42 |\n\n<!-- pagebreak -->\n\n## 第二页\n\n1. 阅读[公开文档](https://example.org/docs)。";

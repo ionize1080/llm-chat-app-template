@@ -37,6 +37,8 @@ test("a missing or incompatible requested diagram is repaired in place and valid
   assert.equal(repair.apply(fence),"前文。\n\n"+fence+"\n\n后文。");
   assert.equal(diagramRepair(fence,prompt),null);assert.equal(diagramRepair(old,"只要文字，不要图"),null);
   assert.equal(requestedDiagram("请给一张动态图，能改变倾角"),"dynamic");
+  assert.equal(requestedDiagram("画一个三角形，标出它的高"),"diagram");
+  assert.equal(requestedDiagram("不用绘图，文字解释即可"),"");
   assert.equal(diagramRepair(old,"请给一张动态图").apply(fence),null);
 });
 
@@ -70,4 +72,17 @@ test("rotation preserves tetrahedral bonds while their projected positions and f
     assert.equal(label.attrs.x,atom.attrs.cx+9);assert.equal(atom.attrs.r,6);
     assert.equal(Math.sign(atom.depth),t===0?1:-1);
   }
+});
+
+test("a projected annulus has an actual hole and stays visible edge-on",()=>{
+  const element=readDiagram(JSON.stringify({viewBox:[0,0,160,120],elements:[
+    {type:"disk3d",at:[0,"t",0],plane:"xz",r:1,inner:"t",fill:"accent"}]})).elements[0];
+  const camera={origin:[80,60],scale:40,yaw:0,pitch:0.45};
+  const draw=t=>positioned(element,t,projection(camera,t,0,0),camera.scale).attrs;
+  assert.equal((draw(0).d.match(/\bZ/g)||[]).length,1);
+  assert.equal((draw(0.5).d.match(/\bZ/g)||[]).length,2);
+  assert.equal(draw(1).d.split(" Z ")[0]+" Z",draw(1).d.split(" Z ")[1]);
+  camera.pitch=0;
+  assert.equal(draw(0.5).transform,"");
+  assert.match(draw(0.5).d,/^M 40 40 L 120 40$/);
 });
