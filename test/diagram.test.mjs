@@ -4,6 +4,7 @@ import {coordinate,diagramPrefix,readDiagram,positioned,projection} from "../src
 import {parseMathMarkdown} from "../src/math-markdown.mjs";
 import {filesIn,fileInstructions,requestedDiagram} from "../src/file-format.mjs";
 import {diagramRepair} from "../src/diagram-repair.mjs";
+import {diagramMarkdown} from "../src/diagram-markdown.mjs";
 
 test("native diagrams keep their place among prose and math, including partial or nested fences",()=>{
   const first = "Before $a$.\n\n~~~veaix-diagram\n{}\n", last = "~~~\n\nAfter $b$.";
@@ -40,6 +41,27 @@ test("an open scene exposes only complete JSON shapes with their own coordinate 
   assert.equal(scene.elements.length,1);assert.equal(scene.elements[0].attrs.r,20);
   assert.equal(readDiagram(diagramPrefix(header+line+","+label+",")).elements.length,2);
   assert.equal(diagramPrefix(header+line+"]}"),header+line+"]}");
+});
+
+test("requested bare or JSON-fenced drawings render at their prose anchor without a repair call",()=>{
+  const prompt="用一幅能播放、也能拖动截面的动态图解释球体积",bare='{"construction":"cavalieri","title":"比较 } 和 \\"{\\""}';
+  const lead="先定义高度。\n\n",tail="\n\n两边截面积相等。";
+  for(const block of [bare,"~~~json\n"+bare+"\n~~~"]){
+    const doc=diagramMarkdown(lead+block+tail,prompt),v=parseMathMarkdown(doc).visuals;
+    assert.equal(v.length,1);assert(v[0].complete);assert(readDiagram(v[0].text));
+    assert(doc.startsWith(lead));assert(doc.endsWith(tail));assert.equal(diagramRepair(lead+block+tail,prompt),null);
+  }
+  const old=lead+bare+tail+'\n\n~~~veaix-diagram\n{"construction":"cavalieri","title":"补图"}\n~~~';
+  const restored=diagramMarkdown(old,prompt);
+  assert.equal(parseMathMarkdown(restored).visuals.length,1);assert(restored.trimEnd().endsWith("两边截面积相等。"));
+  const code="~~~~markdown\n"+bare+"\n~~~~";assert.equal(diagramMarkdown(code,prompt),code);
+  assert.equal(diagramMarkdown(bare,"请解释这段 JSON 代码"),bare);
+  assert.equal(diagramMarkdown('{"title":"example","viewBox":[1,2]}',prompt),'{"title":"example","viewBox":[1,2]}');
+  assert.equal(parseMathMarkdown(diagramMarkdown('{"viewBox":[0,0,4,4],"elements":[',prompt)).visuals[0].complete,false);
+  const fix=diagramRepair("图中比较这两个量。\n\n计算可得最终结论。",prompt);
+  assert.match(fix.apply(bare),/图中比较[\s\S]+veaix-diagram[\s\S]+最终结论/);
+  const example="~~~text\n例子\n\n图中仅为引用。\n\n~~~\n\n如图比较两边。\n\n然后推出结论。";
+  assert.match(diagramRepair(example,prompt).apply(bare),/如图比较两边。\s+~~~veaix-diagram[\s\S]+然后推出结论/);
 });
 
 test("built-in Cavalieri sections share height and area at both limits and intermediate positions",()=>{

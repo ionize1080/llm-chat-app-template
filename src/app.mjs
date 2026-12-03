@@ -2,6 +2,7 @@ import { filesIn, requestedFormat, visualFile, promoteInlineGraphic } from "./fi
 import { continuePrompt, continuationContext, interruptedAnswer, streamChatReply } from "./chat-continuation.mjs";
 import {inlineFigures,commitMessage} from "./inline-visual.mjs";
 import {diagramRepair} from "./diagram-repair.mjs";
+import {diagramMarkdown} from "./diagram-markdown.mjs";
 import { artifactCard, createCanvas, download } from "./artifacts.mjs";
 import {missingSlideNotes,requestsNotesOnEverySlide,slides} from "./office.mjs";
 import { icon } from "./icons.mjs";
@@ -259,6 +260,7 @@ function reset(next = mode) {
   showNotice();
   setMode(next);
   if (user && next === "chat") modelHub.restoreDefault();
+  paintHistory();
   render();
   sidebar(false);
   input.focus();
@@ -380,7 +382,7 @@ function render(streaming = false, completed = null) {
         prose = content;
         for (const file of [...files].reverse()) prose = prose.slice(0,file.start) + prose.slice(file.end);
       }
-      const parsed = parseMathMarkdown(prose);
+      const parsed = parseMathMarkdown(!expected && prompt?.role==="user" ? diagramMarkdown(prose,promptText(prompt)) : prose);
       body.innerHTML = DOMPurify.sanitize(
         parsed.html,
         {
@@ -930,6 +932,7 @@ async function generate(retry = false, resume = false) {
       });
       if (!response.truncated) {
         showNotice();
+        if (!research && !response.format) response.content=diagramMarkdown(response.content,promptText(context.at(-1)));
         const repair = !research && !response.format && diagramRepair(response.content,promptText(context.at(-1)));
         if (repair) {
           showNotice("正在补绘示意图…");

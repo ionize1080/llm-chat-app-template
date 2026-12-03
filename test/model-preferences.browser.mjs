@@ -814,6 +814,31 @@ test("inline diagrams typeset labels, retain a scrubbed parameter during streami
   assert.equal(await page.locator(".artifact-card,.inline-frame,.code-frame").count(),0);
 });
 
+test("an unfenced native figure stays between its explanation and conclusion on send and reload",async()=>{
+  await visit(page); await login(page);
+  const before="取同一截面高度。", after="两边面积相等。";
+  const response = before+'\n\n{"construction":"cavalieri"}\n\n'+after;
+  let calls = 0;
+  await page.route("**/api/chat",route=>{
+    calls++;
+    return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response})+"\n\ndata: [DONE]\n\n"});
+  });
+  const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/"));
+  await page.locator("#input").fill("用一幅可拖动的动态图说明等高截面"); await page.locator("#input").press("Enter");
+  await saved;
+  const figure=page.locator(".inline-diagram");
+  const placement=async()=>{
+    await figure.getByRole("slider").waitFor();
+    assert.equal(await figure.count(),1);
+    assert.deepEqual(await figure.evaluate(f=>[f.previousElementSibling.textContent,f.nextElementSibling.textContent]),[before,after]);
+    assert.doesNotMatch(await page.locator(".assistant .body").innerText(),/construction/);
+  };
+  await placement(); assert.equal(calls,1);
+  await visit(page,new URL(page.url()).search); await placement();
+  await page.locator("#new-chat").click();
+  assert.equal(await page.locator("#history [aria-current=true]").count(),0);
+});
+
 test("a requested diagram missing from the model response is supplied before saving the same answer",async()=>{
   await visit(page); await login(page);
   const data={title:"水平投影",viewBox:[0,0,200,100],parameter:{min:0,max:1,label:"t"},elements:[
