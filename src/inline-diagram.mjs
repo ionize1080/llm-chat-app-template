@@ -170,7 +170,7 @@ function placeLabels(labels,box) {
     const shift = element.anchor === "start" ? 0 : element.anchor === "end" ? w : w/2;
     const inset = h*0.13;
     const x0 = Math.max(left+inset,Math.min(left+width-inset-w,x-shift));
-    const y0 = y-h/2;
+    const y0 = (shape.centerY ?? y)-h/2;
     let best;
     for (const dy of [0,-h*.85,h*.85,-h*1.6,h*1.6]) {
       const y1 = Math.max(top+inset,Math.min(top+height-inset-h,y0+dy));
@@ -203,7 +203,7 @@ export function mountDiagram(figure, source, draft=false) {
   }
   const svg = svgNode("svg"), defs = svgNode("defs"), world = svgNode("g");
   const definition = diagramDefinitions(defs), [, ,width,height] = scene.viewBox;
-  const displayWidth = Math.min(660,Math.max(290,width),390*width/height);
+  const displayWidth = Math.min(660,Math.max(290,scene.camera ? width : width*1.6),390*width/height);
   const unit = width/displayWidth;
   figure.style.maxWidth = (scene.caption ? Math.max(480,displayWidth) : displayWidth)+"px";
   svg.style.maxWidth=displayWidth+"px";
@@ -258,12 +258,22 @@ export function mountDiagram(figure, source, draft=false) {
     if (!scale || !figure.isConnected) return;
     svg.style.fontSize = Math.max(16*unit,Math.min(21*unit,12/scale))+"px";
     const boxes = shapes.filter(s=>s.element.type==="rect" && !s.dynamic).map(s=>s.position?.attrs).filter(Boolean);
+    const circles = shapes.filter(s=>s.element.type==="circle" && !s.dynamic).map(s=>s.position?.attrs).filter(Boolean);
+    const numericRows=new Map();
     for (const shape of labels) shape.node.firstChild.style.fontSize = "";
     for (const shape of labels) {
-      const label=shape.node.firstChild, rect=label.getBoundingClientRect();
+      const label=shape.node.firstChild;
+      if (!shape.element.tex) label.style.maxWidth=Math.max(1,width-6*unit)+"px";
+      const rect=label.getBoundingClientRect();
       let w=rect.width/scale,h=rect.height/scale;
       if (shape.element.anchor==="middle" && shape.position && !shape.dynamic && w && h) {
         const {x,y}=shape.position.attrs;
+        const circle=circles.find(c=>Math.abs(x-c.cx)<unit && Math.abs(y-c.cy)<=c.r/2 && w<=2*c.r && h<=2.4*c.r);
+        shape.centerY=circle?.cy;
+        if(circle && /^\d+$/.test(shape.element.text)){
+          const centers=numericRows.get(y) || [];
+          centers.push(circle.cy);numericRows.set(y,centers);
+        }
         const box=boxes.find(b=>Math.abs(x-b.x-b.width/2)<2*unit && Math.abs(y-b.y-b.height/2)<2*unit);
         if (box) {
           const fit=Math.max(0.8,Math.min(1,(box.width-7*unit)/w,(box.height-3*unit)/h));
@@ -272,6 +282,12 @@ export function mountDiagram(figure, source, draft=false) {
       }
       shape.size=[w,h];
     }
+    // A highlighted entry and its unmarked neighbours share a grid baseline.
+    for(const shape of labels){
+      if(shape.dynamic || shape.element.anchor!=="middle" || !/^\d+$/.test(shape.element.text))continue;
+      const centers=numericRows.get(shape.position?.attrs.y);
+      if(centers?.length>1 && centers.every(y=>y===centers[0]))shape.centerY=centers[0];
+    }
     placeLabels(labels,scene.viewBox);
   }
   const stop = scene.parameter && !draft && playback(figure,scene.parameter,paint);
@@ -279,7 +295,7 @@ export function mountDiagram(figure, source, draft=false) {
   if (draft && scene.parameter) {
     const space=document.createElement("div"); space.className="diagram-controls-space";figure.append(space);
   }
-  if (scene.caption) figure.append(diagramCaption(scene.caption));
+  if (scene.caption || scene.title!=="示意图") figure.append(diagramCaption(scene.caption || scene.title));
   if (labels.length) {
     measure();
     if (!draft) {

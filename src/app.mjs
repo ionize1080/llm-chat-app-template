@@ -457,8 +457,11 @@ function render(streaming = false, completed = null) {
     if (m.researchState) {const key=id+"/"+index,details=researchView(m.researchState,activeResearch(m.researchJob?.status) || busy && index===messages.length-1,expandedResearch.has(key));details.dataset.message=key;body.prepend(details);}
     if(m.researchJob)body.prepend(researchClient.controls(m));
     if (m.role === "assistant" && m.summary) {
-      const section=document.createElement("section"),title=document.createElement("div"),text=document.createElement("div");
+      const section=document.createElement(liveSummary?"section":"details"),title=document.createElement(liveSummary?"div":"summary"),text=document.createElement("div");
       section.className="thinking-summary"+(liveSummary?" is-thinking":"");section.setAttribute("aria-label","思考摘要");
+      section.dataset.message=id+"/"+index;
+      const previous=prior?.querySelector(".thinking-summary");
+      if (!liveSummary && previous?.dataset.message===section.dataset.message) section.open=previous.open===true;
       title.className="thinking-title";title.textContent=liveSummary?"正在思考":"思考摘要";
       if(liveSummary || m.firstTextMs>=1000){
         const timing=document.createElement("small");timing.className=liveSummary?"wait-time":"thinking-duration";
@@ -469,10 +472,11 @@ function render(streaming = false, completed = null) {
       text.className="thinking-stream";text.dir="auto";text.tabIndex=0;
       text.setAttribute("role","region");text.setAttribute("aria-label","思考摘要全文");text.setAttribute("aria-live","off");
       text.textContent=m.summary;
-      const old=prior?.querySelector(".thinking-stream");
+      const old=previous?.dataset.message===section.dataset.message && previous.querySelector(".thinking-stream");
       summaryPosition=old ? old.scrollTop : 0;
-      if (liveSummary || old?.parentElement.classList.contains("is-thinking"))
+      if (liveSummary)
         if (!old || old.scrollHeight-old.clientHeight-old.scrollTop<3) summaryPosition=Infinity;
+      if (!liveSummary && !section.open) summaryPosition=undefined;
       section.append(title,text);body.prepend(section);
     }
     if (m.error) {
@@ -502,6 +506,9 @@ function render(streaming = false, completed = null) {
       summary.innerHTML = icon("book") + '参考来源 <span class="source-count"></span>' + icon("chevron");
       summary.querySelector(".source-count").textContent = String(m.sources.length);
       sources.append(summary);
+      if(m.currentCoverage==="limited"){
+        const note=document.createElement("p");note.textContent="本次资料仅能说明部分进展，最新状态仍待核实。"; sources.append(note);
+      }
       const list = document.createElement("ol");
       for (const [i, source] of m.sources.slice(0, m.research ? 100 : 20).entries()) {
         const url = publicURL(source.url);
@@ -516,9 +523,10 @@ function render(streaming = false, completed = null) {
         const number = document.createElement("span");
         number.className = "source-number";
         number.textContent = String(i + 1);
-        const engine = { exa: "Exa", linkup: "Linkup", ceramic: "Ceramic",yahoo:"Yahoo Finance",nea:"新加坡国家环境局",openmeteo:"Open-Meteo",invesco:"Invesco",github:"GitHub",frankfurter:"央行参考汇率",gold:"Gold API",usgs:"USGS",crossref:"Crossref",npm:"npm",pypi:"PyPI" }[source.engine];
+        const engine = { exa: "Exa", linkup: "Linkup", ceramic: "Ceramic",browser:"云端浏览器 · Bing",yahoo:"Yahoo Finance",nea:"新加坡国家环境局",openmeteo:"Open-Meteo",invesco:"Invesco",github:"GitHub",frankfurter:"央行参考汇率",gold:"Gold API",usgs:"USGS",crossref:"Crossref",npm:"npm",pypi:"PyPI" }[source.engine];
         const coverage=source.read?"已读正文":source.unavailable?"仅有摘录，正文未能读取":m.research?"搜索摘要":"";
-        host.textContent = [new URL(url).hostname,coverage,!source.read&&!source.unavailable?engine:""].filter(Boolean).join(" · ");
+        const date=source.publishedDate?"发布 "+source.publishedDate:source.lastModifiedDate?"页面更新 "+source.lastModifiedDate:"";
+        host.textContent = [new URL(url).hostname,date,coverage,engine].filter(Boolean).join(" · ");
         const text = document.createElement("span");
         text.append(title, host);
         link.append(number, text);
@@ -926,6 +934,7 @@ async function generate(retry = false, resume = false) {
           if (typeof obj.summary === "string") response.summary = ((response.summary || "") + obj.summary).slice(0,12000);
           resetTimeout(16*60000);
           if (obj.sources?.length) response.sources = obj.sources;
+          if (obj.currentCoverage==="limited") response.currentCoverage="limited";
           if (obj.warning) showNotice(String(obj.warning));
           schedulePaint();
         }
@@ -1310,7 +1319,9 @@ function updateSearchControl() {
   $("#search-engine").disabled = !user || !useSearch;
   $("#search-cost").textContent = deepResearch ? "模型按需检索，最多 100 次，可沿网页引用继续阅读。可关闭页面，回到原对话查看进度和下载报告。" : !user ? "登录后可使用联网搜索。" : useSearch
     ? "按需联网已开启，实际检索时使用站点余额。" : "开启「联网」可选择引擎，实际检索时使用站点余额。";
+  if(user && useSearch && $("#search-engine").value==="browser") $("#search-cost").textContent=(deepResearch?"深度研究可沿引用继续阅读。":"")+"云端浏览器按实际运行时长使用 Cloudflare 套餐额度。";
 }
+$("#search-engine").onchange=updateSearchControl;
 function setResearch(enabled){
   if(enabled && !user){updateSearchControl();closeOptions();$("#login-dialog").showModal();return;}
   deepResearch=enabled;if(enabled)useSearch=true;updateSearchControl();

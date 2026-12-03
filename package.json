@@ -49,7 +49,8 @@
     "marked": "18.4.0",
     "mathml2omml": "0.5.0",
     "pdfjs-dist": "6.5.438",
-    "pdfmake": "0.3.15"
+    "pdfmake": "0.3.15",
+    "sax": "1.6.1"
   },
   "overrides": {
     "miniflare": {

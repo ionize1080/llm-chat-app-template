@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { webSearch, normalizeSources, searchIntent } from "../src/search.mjs";
+import {browserSearch} from "../src/browser-search.mjs";
+import {historyRecord} from "../src/history.mjs";
 
 const question = "解读一下 Claude 证明黎曼猜想这件事";
 const paper = { title: "A formal proof", url: "https://research.example.org/proof", description: "A Riemann hypothesis announcement with Claude." };
@@ -28,6 +30,80 @@ function environment(search, review, allowance = () => true, plan = {search:true
 test("the model can answer directly without reserving or calling a search provider",async()=>{
   const env=environment(assert.fail,assert.fail,assert.fail,{search:false});
   assert.deepEqual(await webSearch(env,"润色这段话",false),{searched:false,sources:[]});
+});
+
+test("a mixed tutorial and current-progress question discovers a new result and ranks it ahead of historical bounds",async()=>{
+  const queries=[], year=new Date().getUTCFullYear(), date=year+"-02-12";
+  const prompt="从高中数学讲起，一步步说明黎曼猜想及目前最新进展，可用丰富图示";
+  const old={...paper,title:"Historical density bound",description:"Only a partial density result from 2024."};
+  const newest={...checks,description:date+" Independent verification of the complete theorem.",lastModifiedDate:date+"T15:20:00Z"};
+  const env=environment(async ({query})=>{
+    queries.push(query);return Response.json({items:queries.length===1?[old]:[newest]});
+  },({candidates})=>{
+    const id=candidates.find(c=>c.url===newest.url)?.id;
+    if(id===undefined)return {ids:[0],statusIds:[]};
+    assert.equal(candidates[id].lastModifiedDate,date);
+    return {ids:[id,0],statusIds:[id]};
+  },()=>true,{search:true,subject:"Riemann hypothesis",query:"density estimates 2024",alternate:"Riemann hypothesis latest announcement"});
+  const result=await webSearch(env,prompt,false,null,"auto",{readSource:async s=>({description:s.description+" Page text for "+s.title})});
+  assert.equal(searchIntent(prompt).fresh,true);assert.match(queries[0],/Riemann hypothesis.*verification/);
+  assert(queries[0].includes(String(year)));assert.doesNotMatch(queries[0],/Claude|2024/);assert.equal(queries.length,2);
+  assert.equal(result.currentCoverage,"dated");assert.deepEqual(result.sources.map(s=>s.url),[checks.url,paper.url]);
+  const record=historyRecord({messages:[{role:"assistant",content:"",search:true,sources:result.sources}]});
+  assert.equal(record.messages[0].sources[0].lastModifiedDate,date);assert.equal(record.messages[0].sources[0].read,true);
+  assert.equal(record.messages[0].sources[0].publishedDate,undefined);
+  const onlyOld=environment(async()=>Response.json({items:[{...old,lastModifiedDate:new Date().toISOString()}]}),()=>({ids:[0],statusIds:[0]}),()=>true,{search:false});
+  assert.equal((await webSearch(onlyOld,prompt,false)).currentCoverage,"limited");
+  assert.equal((await webSearch(onlyOld,"不要联网，"+prompt,false)).searched,false);
+  assert.equal((await webSearch(onlyOld,"截至2010年的最新进展",false)).currentCoverage,undefined);
+});
+
+test("progress searches still use the public subject when the planner treats a tutorial as stable",async()=>{
+  for(const [question,topic] of [
+    ["从高中数学讲起，一步步说明黎曼猜想及目前最新进展，可用丰富图示","黎曼猜想"],
+    ["Explain quantum batteries and their latest developments, with simple diagrams","quantum batteries"],
+    ["What is the current status of fusion ignition? Include a diagram.","fusion ignition"]
+  ]){
+    const queries=[];
+    const env=environment(async({query})=>{queries.push(query);return Response.json({items:[checks]});},()=>({ids:[0]}),()=>true,{search:false});
+    await webSearch(env,question,false,null,"exa");
+    assert.equal(queries.length,2);
+    for(const q of queries){assert(q.includes(topic));assert.doesNotMatch(q,/高中|图示|diagram|一步步|\bexplain\b/i);}
+  }
+});
+
+test("US inflation observations search the issuing agency and read its table even after a negative plan",async()=>{
+  const queries=[],reads=[];
+  const agency={title:"Consumer Price Index",url:"https://www.bls.gov/news.release/cpi.htm",description:"The table contains the requested index."};
+  const env=environment(async({query})=>{queries.push(query);return Response.json({items:[agency]});},()=>({ids:[0]}),()=>true,{search:false});
+  const question="What was US headline CPI inflation year over year in October 2026?";
+  const result=await webSearch(env,question,false,undefined,"exa",{readSource:async s=>{reads.push(s.url);return {description:"The all-items 12-month change is missing from table A."};}});
+  assert.match(queries[0],/site:bls\.gov/);assert.deepEqual(reads,[agency.url]);assert.equal(result.sources[0].read,true);
+  assert.equal(searchIntent("Translate the US October 2026 CPI figures").fresh,false);
+});
+
+test("manual browser search retries the other index when general results fail the relevance review",async()=>{
+  const modes=[];
+  const env=environment(assert.fail,({candidates})=>({ids:candidates.filter(c=>c.title==="Relevant event").map(c=>c.id)}),()=>true,{search:true,query:"Qatar podium"});
+  env.SLIDES_BROWSER={quickAction:async (_,options)=>{
+    const news=new URL(options.url).pathname==="/news/search";modes.push(news);
+    const title=news?"Relevant event":"Unrelated dictionary";
+    return Response.json({success:true,result:[{selector:"item",results:[{html:"<title>"+title+"</title><link>https://example.org/"+modes.length+"</link><description>Report</description>"}]}]});
+  }};
+  const found=await webSearch(env,"look up the Qatar podium",false,undefined,"browser");
+  assert.deepEqual(modes,[false,true]);assert.deepEqual(found.sources.map(s=>s.title),["Relevant event"]);
+});
+
+test("browser search decodes both RSS presentations, extracts the publisher link and keeps the reported date",async()=>{
+  const fields="<title>New &amp; verified</title><link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fexample.org%2Fproof</link><description>Article summary</description><pubDate>Fri, 20 Nov 2026 12:00:00 GMT</pubDate>";
+  for(const [selector,row] of [["pre",{text:"<rss><channel><item>"+fields+"</item></channel></rss>"}],["item",{html:fields}]]){
+    const binding={quickAction:async (action,options)=>{
+      assert.equal(action,"scrape");assert.equal(new URL(options.url).searchParams.get("q"),"公开主题");
+      return Response.json({success:true,result:[{selector,results:[row]}]});
+    }};
+    const [s]=await browserSearch(binding,"公开主题",5,true);
+    assert.equal(s.title,"New & verified");assert.equal(s.url,"https://example.org/proof");assert.equal(s.publishedDate,"2026-11-20");
+  }
 });
 test("investment research gathers evidence before writing even when requested as a web page",async()=>{
   const brief="做一个美股研究html，主要是QQQ和VOO，多用矢量图绘制";

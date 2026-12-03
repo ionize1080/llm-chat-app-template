@@ -142,14 +142,15 @@ function readElement(item, scalar, vars, height) {
     if (type === "sphere3d" || type === "disk3d") attrs.r = scalar(item.r);
     if (type === "disk3d") attrs.inner = scalar(item.inner ?? 0);
   }
-  const stroke = paints.has(item.stroke) ? item.stroke : "ink";
+  const dot = type === "circle" && finite(attrs.r) && attrs.r<=5 && paints.has(item.fill) && item.fill!=="none";
+  const stroke = paints.has(item.stroke) ? item.stroke : dot ? item.fill : "ink";
   const solid = type === "point" || type === "sphere3d";
   return {type,attrs,world,tex,text,value,digits:Number.isInteger(item.digits)?Math.max(0,Math.min(5,item.digits)):2,
     plane:planes.get(item.plane ?? "xz"),anchor:["start","end"].includes(item.anchor) ? item.anchor : "middle",
     dx:finite(item.dx) ? item.dx : 0,dy:finite(item.dy) ? item.dy : 0,
     arrow:["start","end","both"].includes(item.arrow) ? item.arrow : "",
     stroke,fill:paints.has(item.fill) ? item.fill : solid ? stroke : "none",
-    fillOpacity:bounded(item.fillOpacity,solid ? 1 : 0.14,1),
+    fillOpacity:bounded(item.fillOpacity,solid || dot ? 1 : 0.14,1),
     strokeWidth:bounded(item.strokeWidth,1.6,8),dashed:item.dashed === true};
 }
 

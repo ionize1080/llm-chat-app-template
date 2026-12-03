@@ -553,10 +553,13 @@ test("web permission stays quiet, citations expand, per-file copy and ZIP preser
   await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
   await page.locator("#web-search").click();assert.equal(await page.locator("#web-search").getAttribute("aria-pressed"),"true");
   assert(!await page.locator("#toast").isVisible());
+  await page.locator("#generation-options").click();assert.equal(await page.locator("#search-engine").inputValue(),"auto");
+  await page.locator("#search-engine").selectOption("browser");assert.match(await page.locator("#search-cost").innerText(),/浏览器.*时长/);
+  await page.keyboard.press("Escape");
   const blocks=["```python filename=src/main.py","print('你好')","```","","```json filename=config.json",'{ "enabled": true }',"```"].join("\n");
-  const sources=[{title:"示例报道",url:"https://example.org/news/1",engine:"exa"}];
+  const sources=[{title:"示例报道",url:"https://example.org/news/1",engine:"browser",publishedDate:"2026-11-20",read:true}];
   await page.route("**/api/chat",route=>{
-    const payload=route.request().postDataJSON();assert(payload.search && payload.searchProgress);assert.equal(payload.messages.at(-1).content,"新加坡最近新闻");
+    const payload=route.request().postDataJSON();assert(payload.search && payload.searchProgress);assert.equal(payload.searchEngine,"browser");assert.equal(payload.messages.at(-1).content,"新加坡最近新闻");
     const events=[{activity:{stage:"search",round:1}},{activity:{stage:"synthesis",count:1,sources}},{response:blocks,sources}];
     return route.fulfill({contentType:"text/event-stream",body:events.map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")+"data: [DONE]\n\n"});
   });
@@ -576,6 +579,7 @@ test("web permission stays quiet, citations expand, per-file copy and ZIP preser
     return Promise.all(["src/main.py","config.json"].map(name=>zip.file(name).async("string")));
   },encoded),["print('你好')\n",'{ "enabled": true }\n']);
   await page.locator(".sources summary").click();await page.getByRole("link",{name:/示例报道/}).waitFor();
+  assert.match(await page.locator(".sources").innerText(),/发布 2026-11-20.*已读正文.*Bing/);
   await capture(page,"code-and-sources");
   await page.getByRole("button",{name:"在画布中查看"}).click();
   await page.locator("#canvas-panel .code-frame").last().getByRole("button",{name:"复制代码"}).click();
@@ -732,10 +736,12 @@ test("public summaries update separately, terminal SSE releases a still-open soc
   const saved=page.waitForResponse(r=>r.request().method()==="PUT" && new URL(r.url()).pathname.startsWith("/api/history/"));
   await page.evaluate(()=>{window.sendFixture({response:"正文。"});window.sendFixture("[DONE]");});
   assert.equal((await saved).status(),200); assert(await page.evaluate(()=>window.fixtureClosed));
-  assert(await stream.isVisible()); assert.equal(await page.getByRole("button",{name:"在画布中查看"}).count(),0);
+  assert(await stream.isHidden()); await details.locator("summary").click(); assert(await stream.isVisible());
+  assert.equal(await page.getByRole("button",{name:"在画布中查看"}).count(),0);
   assert(await page.locator("#canvas-panel").isHidden());
   await visit(page); await page.locator(".history-row > button").first().click();
-  await stream.waitFor();assert.equal(await stream.textContent(),"正在比较两个方案。"+more+"\n最后的说明。");
+  await details.locator("summary").waitFor();assert(await stream.isHidden());
+  await details.locator("summary").click();assert.equal(await stream.textContent(),"正在比较两个方案。"+more+"\n最后的说明。");
 });
 
 test("inline chart preserves interaction across stream chunks, expands, replays and downloads an offline copy",async()=>{
@@ -766,6 +772,29 @@ test("inline chart preserves interaction across stream chunks, expands, replays 
   const downloaded=page.waitForEvent("download");await fig.getByRole("button",{name:"下载图形"}).click();const file=await downloaded;
   assert.match(file.suggestedFilename(),/\.html$/);assert.match(await readFile(await file.path(),"utf8"),/四日趋势/);
 });
+test("a saved diagram keeps its legend in view, aligns the number row and shows the zero in its stated colour",async()=>{
+  const id=randomUUID(),scene={title:"零点示意",viewBox:[0,0,320,130],elements:[
+    {type:"label",text:"图上圆点标出选中的整数，随后用这些数观察数轴上的分布与间距。",x:8,y:15,anchor:"start"},
+    ...[40,90].map(cx=>({type:"circle",cx,cy:65,r:9.5,fill:"gold",stroke:"gold"})),
+    ...[40,65,90].map((x,i)=>({type:"label",x,y:69,text:String(i+2)})),
+    {type:"circle",cx:150,cy:65,r:3.2,fill:"red"}]};
+  const record={title:"图示核查",mode:"chat",model:base.id,messages:[{role:"user",content:"解释这张图"},{role:"assistant",content:"~~~veaix-diagram\n"+JSON.stringify(scene)+"\n~~~"}]};
+  await db.prepare("INSERT INTO conversations VALUES(?,?,?,?)").bind(id,record.title,JSON.stringify(record),Date.now()).run();
+  await visit(page);await login(page);await page.locator(".history-row > button").first().click();
+  for(const width of [1280,320]){
+    await page.setViewportSize({width,height:800});
+    await page.waitForFunction(()=>{
+      const svg=document.querySelector(".diagram-drawing"),labels=svg?.querySelectorAll(".diagram-label");
+      if(!labels?.length)return false;
+      const b=svg.getBoundingClientRect(),r=labels[0].getBoundingClientRect();
+      const centers=[...labels].slice(1).map(el=>el.getBoundingClientRect().y);
+      return r.left>=b.left-1 && r.right<=b.right+1 && Math.max(...centers)-Math.min(...centers)<1;
+    });
+    const dot=page.locator(".diagram-drawing circle").last();
+    assert.equal(await dot.getAttribute("fill-opacity"),"1");assert.equal(await dot.getAttribute("stroke"),"var(--diagram-red)");
+  }
+});
+
 test("inline diagrams typeset labels, retain a scrubbed parameter during streaming and restore from history",async()=>{
   await visit(page); await login(page); await page.emulateMedia({reducedMotion:"reduce"});
   await page.evaluate(()=>{

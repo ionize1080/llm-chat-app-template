@@ -73,6 +73,10 @@ const domains = {
 export function liveTopic(value) {
   const text=value.trim();
   if (!text || transformations.test(text) || (climateConcept.test(text) && !timing.test(text))) return;
+  const usSeries=/美国|美國|\b(?:US|USA|U\.S\.|United States|American)\b/.test(text) || /\bus\s+(?:(?:headline|core)\s+)?(?:cpi|consumer prices?|inflation)\b/i.test(text);
+  if(usSeries && /消费者价[格指]|居民消费价格|消費者物價|通胀|通膨|\b(?:cpi(?:-u|-w)?|consumer price index|inflation)\b/i.test(text) &&
+      (timing.test(text) || past.test(text) || /同比|环比|year over year|month over month|12.month/i.test(text)) && !/\bsite:|仅限|only from/i.test(text))
+    return {kind:"statistics",general:true,site:"bls.gov"};
   const weather=/天气|气温|下雨|降雨|要带伞|会下雪|\bweather\b|\b(?:rain|snow|temperature|forecast)\b/i.test(text);
   const air=/空气质量|空气污染指数|\b(?:AQI|air quality)\b/i.test(text);
   if (air || (weather && !financeWords.test(text) && !/经济|营收|earnings|economic/i.test(text))) {

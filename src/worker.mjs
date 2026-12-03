@@ -23,7 +23,7 @@ import { museumArt } from "./museum-art.mjs";
 import {slideFont,tunnelArtwork} from "./slide-origin.mjs";
 import { harnessRequest } from "./research-harness.mjs";
 import {consumeRenderTicket,originSlideImages,verifyPath} from "./oracle-render.mjs";
-import { sourceCards } from "./research.mjs";
+import { sourceCards, readCurrentSource } from "./research.mjs";
 import { activeResearch } from "./research-config.mjs";
 import { jobError,createJob,getJob,jobMessage,controlJob,hydrateJobs,jobMinutes,setJobMinutes,maintainResearch,removeResearchInstances } from "./research-jobs.mjs";
 import { runProvider, workersStream, sseEvents } from "./providers.mjs";
@@ -413,7 +413,7 @@ async function chat(request, env, ip, user) {
   const emit = data => writer.write(encoder.encode("data: " + JSON.stringify(data) + "\n\n"));
   const progress = activity => b.searchProgress ? emit({activity}) : Promise.resolve();
   const pump = async () => {
-    let sources = [], searched = false, complete=false, clarification="";
+    let sources = [], searched = false, complete=false, clarification="", currentCoverage="";
     const budget = {batches:maxSearchResults / 5};
     const privateContext = messages.some(m => m.image || m.content.includes("<uploaded_document"));
     const gather = async (terms = "") => {
@@ -422,9 +422,11 @@ async function chat(request, env, ip, user) {
       const result = await webSearch(env,last.content,cn,moderate,b.searchEngine,{
         history:searchHistory,image:!!last.image,origin:new URL(request.url).origin,
         scope:env.AUTH_HASH && env.AUTH_HASH + ":" + EMAIL, signal,progress,budget,decisionKey:[model.id,b.effort||""],decide:modelDecision(env,model,remote,b,signal),
-        lookup:privateContext || continuing ? "" : terms, requested:!!terms
+        lookup:privateContext || continuing ? "" : terms, requested:!!terms,
+        readSource:(source,question,queries,signal)=>readCurrentSource(env,source,question,queries,{cn,origin:new URL(request.url).origin,signal,browser:b.searchEngine==="browser"})
       });
       searched ||= result.searched;
+      if(currentCoverage!=="dated" && result.currentCoverage) currentCoverage=result.currentCoverage;
       complete ||= !!result.complete;
       clarification=result.clarification || "";
       sources = normalizeSources([...sources,...result.sources],cn,last.content,maxSearchResults);
@@ -433,7 +435,7 @@ async function chat(request, env, ip, user) {
       }
       if (result.searched) {
         const activity = {stage:"synthesis",count:sources.length};
-        if (!cn) activity.sources = sources.map(({title,url,engine}) => ({title,url,engine}));
+        if (!cn) activity.sources = sourceCards(sources);
         await progress(activity);
       }
       return result.sources.length > 0;
@@ -452,7 +454,10 @@ async function chat(request, env, ip, user) {
             if (!found && !sources.length) throw publicError("这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。",422);
             return found;
           },
-          runModel:(lookupGuide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,lookupGuide,draft,allowLookup)});
+          runModel:(lookupGuide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,
+            currentCoverage==="limited" ? lookupGuide+" The search did not establish the present status. Give dated findings with citations, explicitly qualify the remaining gap and avoid a categorical current conclusion." :
+            currentCoverage==="dated" ? lookupGuide+" Open with the newest evidenced finding, its date, and citations to the original announcement or independent verification. Then explain the foundations requested by the user." : lookupGuide,draft,allowLookup)});
+        if(currentCoverage==="limited") await emit({currentCoverage:"limited"});
       }
       await writer.write(encoder.encode("data: [DONE]\n\n"));
     } catch (e) {

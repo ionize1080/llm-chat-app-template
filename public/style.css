@@ -557,6 +557,9 @@ label.settings-row:hover {background:transparent}
 .thinking-duration {font-size:11px;font-weight:400;font-variant-numeric:tabular-nums}
 .thinking-stream {margin:.3em 0 .8em;padding-inline-start:10px;border-inline-start:2px solid var(--line);max-height:3.2em;overflow:auto;scrollbar-width:thin;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
 .thinking-summary.is-thinking .thinking-stream {height:4.8em;max-height:4.8em}
+.thinking-summary>summary {display:list-item;width:fit-content;cursor:pointer}
+.thinking-summary>summary .thinking-duration {margin-inline-start:9px}
+.thinking-summary[open] .thinking-stream {max-height:min(45vh,22em);scrollbar-gutter:stable}
 .thinking-stream:focus-visible {outline:1px dashed var(--focus);outline-offset:2px}
 summary:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
 @media(prefers-reduced-motion:no-preference){summary::before{transition:transform .14s ease-out}}
@@ -574,7 +577,7 @@ summary:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
 }
 .diagram-drawing {display:block;width:100%;height:auto;margin-inline:auto;overflow:hidden;stroke-linejoin:round;stroke-linecap:round}
 .diagram-drawing foreignObject {overflow:visible;pointer-events:none}
-.diagram-label {display:block;width:max-content;white-space:pre;text-align:center;line-height:1.25;transform:translate(-50%,-50%)}
+.diagram-label {display:block;width:max-content;white-space:pre-wrap;overflow-wrap:anywhere;text-align:center;line-height:1.25;transform:translate(-50%,-50%)}
 body[data-reading-font=reading] .diagram-label {font-family:Georgia,"Noto Serif CJK SC","Noto Serif SC","Songti SC","SimSun",serif}
 .diagram-label[data-anchor=start] {transform:translate(0,-50%);text-align:start}
 .diagram-label[data-anchor=end] {transform:translate(-100%,-50%);text-align:end}
