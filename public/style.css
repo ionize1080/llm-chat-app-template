@@ -559,6 +559,34 @@ summary:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
 .inline-visual figcaption strong {font-size:14px;font-weight:600}
 .inline-visual figcaption button:focus-visible {outline-offset:-2px}
 
+.inline-diagram {
+  --diagram-ink:var(--text);--diagram-muted:var(--muted);--diagram-accent:var(--success);
+  --diagram-red:#ae4737;--diagram-blue:#34699a;--diagram-gold:#947022;--diagram-violet:#775794;--diagram-green:#387448;
+  width:100%;margin:1.15em auto;padding:0;border:0;background:transparent;break-inside:avoid
+}
+.dark .inline-diagram {
+  --diagram-red:#f79c87;--diagram-blue:#91bde6;--diagram-gold:#e6c172;--diagram-violet:#c8a8e1;--diagram-green:#98c79c
+}
+.diagram-drawing {display:block;width:100%;height:auto;overflow:visible;stroke-linejoin:round;stroke-linecap:round}
+.diagram-drawing foreignObject {overflow:visible;pointer-events:none}
+.diagram-label {display:block;width:max-content;white-space:pre;text-align:center;line-height:1.25;transform:translate(-50%,-50%)}
+body[data-reading-font=reading] .diagram-label {font-family:Georgia,"Noto Serif CJK SC","Noto Serif SC","Songti SC","SimSun",serif}
+.diagram-label[data-anchor=start] {transform:translate(0,-50%);text-align:start}
+.diagram-label[data-anchor=end] {transform:translate(-100%,-50%);text-align:end}
+.diagram-label .katex,.diagram-controls .katex {font-size:1em}
+.diagram-label {text-shadow:0 1px 1px var(--bg),0 -1px 1px var(--bg),1px 0 1px var(--bg),-1px 0 1px var(--bg)}
+.diagram-rotatable {cursor:grab;touch-action:pan-y;user-select:none}
+.diagram-rotatable:active {cursor:grabbing}
+.diagram-rotatable:focus-visible {outline:1px dashed var(--focus);outline-offset:2px}
+.diagram-controls,.diagram-controls label {display:flex;align-items:center;justify-content:center;gap:9px;min-width:0}
+.diagram-controls {margin:3px auto 0;width:fit-content;max-width:100%;color:var(--muted)}
+.diagram-controls button {display:grid;place-items:center;width:36px;min-height:36px;flex:none}
+.diagram-controls button:hover {color:var(--diagram-accent)}
+.diagram-controls button svg {width:17px;height:17px}
+.diagram-controls input {width:clamp(62px,17vw,125px);min-width:0;margin:0;height:32px;accent-color:var(--diagram-accent);cursor:pointer}
+.diagram-controls output {font:14px/1.4 KaTeX_Main,Georgia,serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media print {.diagram-controls {display:none}}
+
 .office-view .binary-slide {position:relative;width:100%;aspect-ratio:16/9;container-type:inline-size;overflow:hidden;background:#fffcf7;border:0;padding:0}
 .office-view .binary-slide::before {display:none}
 

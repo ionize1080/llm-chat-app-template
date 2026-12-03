@@ -1,6 +1,7 @@
 import { filesIn, requestedFormat, visualFile, promoteInlineGraphic } from "./file-format.mjs";
 import { continuePrompt, continuationContext, interruptedAnswer, streamChatReply } from "./chat-continuation.mjs";
 import {inlineFigures,commitMessage} from "./inline-visual.mjs";
+import {diagramRepair} from "./diagram-repair.mjs";
 import { artifactCard, createCanvas, download } from "./artifacts.mjs";
 import {missingSlideNotes,requestsNotesOnEverySlide,slides} from "./office.mjs";
 import { icon } from "./icons.mjs";
@@ -848,8 +849,9 @@ async function generate(retry = false, resume = false) {
       if (context.some((m) => m.image) && !selected.vision)
         throw new Error("这段对话包含图片，请选择标有「视觉」的模型。");
       modelHub.remember(selected.id);
-      const request = async draft => {
+      const request = async (draft,diagramInstruction) => {
         const turns = context.map(({role,content,image}) => ({role,content,...(image ? {image} : {})}));
+        if (diagramInstruction) turns.push({role:"assistant",content:response.content},{role:"user",content:diagramInstruction});
         if (draft && response.sources?.length && turns.length) {
           const urls = response.sources.flatMap((s,i) => publicURL(s.url) ? ["["+String(i+1)+"] "+s.url] : []);
           turns.at(-1).content += "\n\n本次回答已有的参考链接：\n"+urls.join("\n");
@@ -859,7 +861,7 @@ async function generate(retry = false, resume = false) {
           method: "POST",
           body: JSON.stringify({
             model: selected.id,
-            search:search && !(draft && response.sources?.length), research, continuation:!!draft,
+            search:search && !diagramInstruction && !(draft && response.sources?.length), research, continuation:!!draft,
             searchProgress: true,
             conversationId: id,
             searchEngine: $("#search-engine").value,
@@ -893,7 +895,24 @@ async function generate(retry = false, resume = false) {
           schedulePaint();
         }
       });
-      if (!response.truncated) showNotice();
+      if (!response.truncated) {
+        showNotice();
+        const repair = !research && !response.format && diagramRepair(response.content,promptText(context.at(-1)));
+        if (repair) {
+          showNotice("正在补绘示意图…");
+          const supplement = {content:""};
+          try {
+            await streamChatReply({request:draft=>request(draft,repair.instruction),response:supplement,signal:activeController.signal,
+              onEvent:()=>resetTimeout(16*60000),onReconnect:()=>{}});
+            const repaired = repair.apply(supplement.content);
+            if (repaired) { response.content=repaired; showNotice(); }
+            else showNotice("模型未能补全所需示意图。");
+          } catch (error) {
+            if (activeController.signal.aborted) throw error;
+            showNotice("示意图补绘未完成。"+error.message);
+          }
+        }
+      }
     }
   } catch (e) {
     if (controller.signal.aborted) {

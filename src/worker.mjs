@@ -16,7 +16,7 @@ import { builtinModels, getCatalog, parseRemoteModel, resolveRemoteModel, clearP
 import { listKeys, saveKey, verifyKey, deleteKey, storageAvailable } from "./byok.mjs";
 import { applyEffort, effortLevels } from "./effort.mjs";
 import { manageConnections, connectionCards, resolveConnection } from "./connections.mjs";
-import { fileInstructions, requestedFormat } from "./file-format.mjs";
+import { fileInstructions, requestedFormat, requestedDiagram } from "./file-format.mjs";
 import { previewShell } from "./preview.mjs";
 import { draftPreviewShell } from "./draft-preview.mjs";
 import { museumArt } from "./museum-art.mjs";
@@ -215,7 +215,9 @@ function params(model, messages, cn, stream, sources = [], effort, format, searc
   const brief = !format && /(?:只|仅|直接)(?:需|要|用|给(?:出)?|返回|回复|输出|回答)\s*(?:一个)?(?:数字|数值|一句话|结论)|\b(?:just|only) (?:the )?(?:number|answer)\b/i.test(lastPrompt);
   const formatHint = continuation ? "\nThe preceding assistant message is the saved prefix of this interrupted answer. The app will append your output to it. Begin at the exact next character, even halfway through a CSS property, word, tag or line. Output only the missing suffix with the necessary whitespace. Keep the same language, sources and file format. Do not add a preamble, reopen an existing fence, or repeat the saved draft. Finish any open document and close its existing fence." : format ? fileInstructions(format).slice(fileInstructions().length) :
     brief ? "\nAnswer only the latest question in the concise format it requests. Do not repeat a previous file or add a document fence." : "";
-  const supplement = formatHint +
+  const diagram = !continuation && !format && requestedDiagram(lastPrompt);
+  const supplement = formatHint + (diagram ? "\nFor the requested illustration, include a complete native veaix-diagram JSON fence in the answer at the relevant step. "+
+    (diagram==="dynamic" ? "Drive the visible geometry or the 3D camera with t and include the parameter." : diagram==="static" ? "Keep it static and omit the parameter." : "Choose a static or dynamic drawing to fit the explanation.") : "") +
     (sources.length ? searchContext(sources) : "");
   if (supplement) {
     const last = p.messages.at(-1);

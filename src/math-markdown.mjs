@@ -7,9 +7,10 @@ const htmlEscape = value => value.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&l
  * The returned HTML is untrusted Markdown and MUST be sanitized by the caller.
  * Formula contents are kept out of that HTML, in a separate local registry.
  */
-export function parseMathMarkdown(source) {
+export function parseMathMarkdown(source,{captureVisualSource=false}={}) {
   const protectedText = protectTablePipes(String(source));
   const math = [], codeLabels = [], visuals=[];
+  let diagrams = 0, otherVisuals = 0;
   let tail = null;
   const renderer = token => {
     if (token.pending) {
@@ -24,10 +25,13 @@ export function parseMathMarkdown(source) {
   const markdown = new Marked({gfm:true});
   markdown.use({renderer:{code(token) {
     const kind=(token.lang||"").trim().split(/\s+/)[0].toLowerCase();
-    if(["veaix-chart","veaix-visual"].includes(kind) && visuals.length<8 && token.text.length<160000){
+    const diagram = kind==="veaix-diagram" || kind==="veaix-geometry";
+    if(diagram && (++diagrams>32 || token.text.length>120000)) return '<p class="visual-wait">示意图超出了单次回答的绘图容量。</p>\n';
+    if(diagram || ["veaix-chart","veaix-visual"].includes(kind) && ++otherVisuals<=8 && token.text.length<160000){
       const raw=token.raw.trimEnd(),first=raw.match(/^ {0,3}([`~]{3,})/),last=raw.slice(raw.lastIndexOf("\n")+1).trim();
       const complete=!!first && last.length>=first[1].length && [...last].every(c=>c===first[1][0]);
-      const index=visuals.push({kind,text:token.text.replace(/\n$/,"").replaceAll(protectedText.marker,"|"),complete})-1;
+      const index=visuals.push({kind,text:token.text.replace(/\n$/,"").replaceAll(protectedText.marker,"|"),complete,
+        ...(captureVisualSource ? {block:raw.replaceAll(protectedText.marker,"|")} : {})})-1;
       return '<div data-inline-figure="'+index+'"></div>\n';
     }
     const index = codeLabels.push(token.lang || "") - 1;

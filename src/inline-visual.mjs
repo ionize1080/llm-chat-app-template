@@ -1,4 +1,5 @@
 import {chartSpec,chartDocument} from "./inline-chart.mjs";
+import {mountDiagram} from "./inline-diagram.mjs";
 import {icon} from "./icons.mjs";
 
 const pending=new WeakMap();
@@ -47,6 +48,14 @@ export function inlineFigures(body,specs,prefix,{expand,download,generating}){
     if(!Number.isInteger(index) || !spec || rendered.has(index)){slot.removeAttribute("data-inline-figure");return;}
     rendered.add(index);
     if(!spec.complete){slot.className="visual-wait";slot.textContent=generating?"正在生成图形…":"图形代码未完整生成。";return;}
+    if(spec.kind==="veaix-diagram" || spec.kind==="veaix-geometry"){
+      const figure=make("figure","inline-diagram");
+      figure.dataset.visualKey=prefix+"/"+index;
+      figure.visualSource=spec.text;
+      figure.activateVisual=()=>mountDiagram(figure,spec.text);
+      slot.replaceWith(figure);
+      return;
+    }
     const file=materialize(spec);
     if(!file){const fallback=make("details","visual-source"),title=make("summary"),pre=make("pre");
       title.textContent="图形格式未识别，查看源内容";pre.textContent=spec.text;fallback.append(title,pre);slot.replaceWith(fallback);return;}
@@ -73,10 +82,11 @@ function replaceAround(parent, incoming, keep) {
 }
 
 export function commitMessage(root,node,prior){
+  const figures="figure.inline-visual,figure.inline-diagram";
   if(prior){
-    const old=new Map([...prior.querySelectorAll("figure.inline-visual")].map(f=>[f.dataset.visualKey,f]));
+    const old=new Map([...prior.querySelectorAll(figures)].map(f=>[f.dataset.visualKey,f]));
     const buttons=new Map([...prior.querySelectorAll("button[data-preview-key]")].map(b=>[b.dataset.previewKey,b]));
-    if(buttons.size && node.querySelector("button[data-preview-key]") && !old.size && !node.querySelector("figure.inline-visual")){
+    if(buttons.size && node.querySelector("button[data-preview-key]") && !old.size && !node.querySelector(figures)){
       const body=prior.querySelector(".body"),incoming=node.querySelector(".body"),cards=new Map();
       // Reparenting even a connected button during a pointer gesture can
       // cancel its click. Preserve the button and its ancestors in place.
@@ -93,14 +103,16 @@ export function commitMessage(root,node,prior){
       prior.renderedContent=node.renderedContent;
       return;
     }
-    if(old.size && typeof Element.prototype.moveBefore==="function"){
+    if(old.size){
       prior.before(node);
-      for(const next of node.querySelectorAll("figure.inline-visual")){
+      for(const next of node.querySelectorAll(figures)){
         const original=old.get(next.dataset.visualKey);
-        if(original && original.visualSource===next.visualSource){next.parentNode.moveBefore(original,next);next.remove();}
+        if(!original || original.className!==next.className || original.visualSource!==next.visualSource)continue;
+        if(typeof Element.prototype.moveBefore==="function"){next.parentNode.moveBefore(original,next);next.remove();}
+        else if(original.classList.contains("inline-diagram"))next.replaceWith(original);
       }
       prior.remove();
     }else prior.replaceWith(node);
   }else root.append(node);
-  for(const figure of node.querySelectorAll("figure.inline-visual"))if(!figure.querySelector("iframe"))figure.activateVisual();
+  for(const figure of node.querySelectorAll(figures))if(!figure.dataset.mounted && !figure.querySelector("iframe"))figure.activateVisual?.();
 }

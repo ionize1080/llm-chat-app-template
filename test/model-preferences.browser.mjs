@@ -756,6 +756,64 @@ test("inline chart preserves interaction across stream chunks, expands, replays 
   const downloaded=page.waitForEvent("download");await fig.getByRole("button",{name:"下载图形"}).click();const file=await downloaded;
   assert.match(file.suggestedFilename(),/\.html$/);assert.match(await readFile(await file.path(),"utf8"),/四日趋势/);
 });
+test("inline diagrams typeset labels, retain a scrubbed parameter during streaming and restore from history",async()=>{
+  await visit(page); await login(page); await page.emulateMedia({reducedMotion:"reduce"});
+  await page.evaluate(()=>{
+    const upstream=window.fetch;
+    window.fetch=(path,init)=>path!=="/api/chat" ? upstream(path,init) : Promise.resolve(new Response(new ReadableStream({
+      start(controller){window.diagramChunk=value=>controller.enqueue(new TextEncoder().encode("data: "+(typeof value==="string"?value:JSON.stringify(value))+"\n\n"));}
+    }),{headers:{"content-type":"text/event-stream"}}));
+  });
+  const staticScene={viewBox:[0,0,250,100],title:"负反馈",elements:[
+    {type:"label",x:45,y:50,text:"温度"},{type:"line",x1:75,y1:50,x2:175,y2:50,arrow:"end",stroke:"accent"},
+    {type:"label",x:210,y:50,text:"传感器"}]};
+  const scene={viewBox:[0,0,290,155],title:"球体的水平截面",parameter:{label:"z/R",min:0,max:1,value:0.5},elements:[
+    {type:"ellipse",cx:130,cy:"115-80*t",rx:"80*sqrt(1-t^2)",ry:"16*sqrt(1-t^2)",stroke:"accent"},
+    {type:"label",x:220,y:70,tex:"\\sqrt{R^2-z^2}"}]};
+  await page.locator("#input").fill("请用静态和动态图分别说明"); await page.locator("#input").press("Enter");
+  await page.waitForFunction(()=>window.diagramChunk);
+  const fence=data=>"~~~veaix-diagram\n"+JSON.stringify(data)+"\n";
+  await page.evaluate(text=>window.diagramChunk({response:text}),"先看反馈。\n\n"+fence(staticScene)+"~~~\n\n再看截面。\n\n"+fence(scene));
+  const figures=page.locator(".inline-diagram"),moving=figures.nth(1);
+  await figures.first().locator("[marker-end]").waitFor({state:"attached"}); await page.getByText("正在生成图形…").waitFor();
+  assert.equal(await figures.first().locator("button,iframe,input").count(),0);
+  await page.evaluate(()=>window.diagramChunk({response:"~~~\n\n"}));
+  const slider=moving.getByRole("slider"),ellipse=moving.locator("ellipse");
+  await moving.locator("foreignObject .katex").waitFor(); await slider.focus(); await slider.press("End");
+  assert.equal(await ellipse.getAttribute("rx"),"0");
+  await slider.evaluate(el=>{window.scrubbedSlider=el;});
+  const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/"));
+  await page.evaluate(()=>{window.diagramChunk({response:"两者均可在正文阅读。"});window.diagramChunk("[DONE]");});
+  await saved;
+  assert(await slider.evaluate(el=>el===window.scrubbedSlider && el.value==="1000"));
+  await moving.getByRole("button",{name:"播放演示"}).click();
+  await page.waitForFunction(()=>Number(document.querySelector(".inline-diagram input").value)>1 && Number(document.querySelector(".inline-diagram input").value)<1000);
+  await moving.getByRole("button",{name:"暂停演示"}).click();
+  await page.setViewportSize({width:320,height:740}); await page.locator("#theme").click();
+  assert(await moving.evaluate(f=>getComputedStyle(f).backgroundColor==="rgba(0, 0, 0, 0)" && getComputedStyle(f).borderWidth==="0px" && f.getBoundingClientRect().right<=320));
+  const historyURL=page.url(); await visit(page,new URL(historyURL).search);
+  await slider.waitFor(); assert.equal(await slider.inputValue(),"500"); assert.equal(await figures.count(),2);
+  assert.equal(await page.locator(".artifact-card,.inline-frame,.code-frame").count(),0);
+});
+
+test("a requested diagram missing from the model response is supplied before saving the same answer",async()=>{
+  await visit(page); await login(page);
+  const data={title:"水平投影",viewBox:[0,0,200,100],parameter:{min:0,max:1,label:"t"},elements:[
+    {type:"point",x:"20+160*t",y:50},{type:"label",x:"20+160*t",y:32,tex:"P"}]};
+  const requests=[];
+  await page.route("**/api/chat",route=>{
+    const body=route.request().postDataJSON();requests.push(body);
+    const text=requests.length===1 ? "投影沿直线移动。" : "~~~veaix-diagram\n"+JSON.stringify(data)+"\n~~~";
+    return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:text})+"\n\ndata: [DONE]\n\n"});
+  });
+  const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/"));
+  await page.locator("#input").fill("请画一幅动态图说明水平投影"); await page.locator("#input").press("Enter");
+  const record=await browserApi(page,new URL((await saved).url()).pathname);
+  assert.match(record.messages.at(-1).content,/投影沿直线移动。[\s\S]*~~~veaix-diagram/);
+  assert.equal(record.messages.length,2); assert.equal(requests.length,2); assert.equal(requests[1].model,requests[0].model);
+  assert.equal(requests[1].search,false); await page.locator(".inline-diagram").getByRole("slider").waitFor();
+});
+
 test("Word preview uses the exported .docx pages with a live link and scales on a narrow canvas",async()=>{
   await visit(page);await login(page);
   const content="# 中文报告\n\n## 第一页\n\n| 产品 | 价格 |\n| --- | ---: |\n| 样本 | 42 |\n\n<!-- pagebreak -->\n\n## 第二页\n\n1. 阅读[公开文档](https://example.org/docs)。";
