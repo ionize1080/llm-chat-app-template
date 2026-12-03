@@ -68,6 +68,10 @@ test("built-in Cavalieri sections share height and area at both limits and inter
   const source=JSON.stringify({construction:"cavalieri"}),scene=readDiagram(source);
   const sections=scene.elements.filter(el=>el.type==="disk3d" && el.fill==="accent");
   assert.equal(sections.length,2);assert.equal(scene.parameter.label,"z/R");
+  const centre=sections[0].world[0][0];
+  const radius=scene.elements.find(el=>el.type==="line3d" && el.world[0][0]===centre && el.world[1][2]===.6);
+  assert(Math.abs(Math.hypot(radius.world[1][0]-centre,radius.world[1][2])-1)<1e-12);
+  assert(scene.elements.some(el=>el.type==="label3d" && el.tex==="R"));
   for(const t of [0,.25,.5,.999,1]){
     const [disk,annulus]=sections;
     assert.equal(disk.world[0][1](t),annulus.world[0][1](t));

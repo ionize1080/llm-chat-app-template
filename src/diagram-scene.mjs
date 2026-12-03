@@ -185,6 +185,9 @@ function cavalieri(data) {
     elements.push({type:"polyline3d",points,stroke:"muted",dashed:angle!==0});
   }
   ring(left,0,1); ring(right,0,1); ring(right,1,1);
+  // Extend R from the centre to the base rim, using a unit vector in the base plane.
+  line([left,0,0],[left-.8,0,.6]);
+  label([left-.4,0,.3],"R",8);
   for (const side of [-1,1]) {
     line([right+side,0,0],[right+side,1,0]);
     line([right,0,0],[right+side,1,0],{dashed:true});
