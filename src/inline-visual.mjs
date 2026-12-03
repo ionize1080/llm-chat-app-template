@@ -61,9 +61,38 @@ export function inlineFigures(body,specs,prefix,{expand,download,generating}){
     fig.append(bar,frameBox);slot.replaceWith(fig);
   });
 }
+function replaceAround(parent, incoming, keep) {
+  const retained = new Set(keep.values());
+  for (const child of [...parent.childNodes]) if (!retained.has(child)) child.remove();
+  let anchor = null;
+  for (const child of [...incoming.childNodes].reverse()) {
+    const next = keep.get(child) || child;
+    if (next.parentNode !== parent || next.nextSibling !== anchor) parent.insertBefore(next,anchor);
+    anchor = next;
+  }
+}
+
 export function commitMessage(root,node,prior){
   if(prior){
     const old=new Map([...prior.querySelectorAll("figure.inline-visual")].map(f=>[f.dataset.visualKey,f]));
+    const buttons=new Map([...prior.querySelectorAll("button[data-preview-key]")].map(b=>[b.dataset.previewKey,b]));
+    if(buttons.size && node.querySelector("button[data-preview-key]") && !old.size && !node.querySelector("figure.inline-visual")){
+      const body=prior.querySelector(".body"),incoming=node.querySelector(".body"),cards=new Map();
+      // Reparenting even a connected button during a pointer gesture can
+      // cancel its click. Preserve the button and its ancestors in place.
+      for(const next of node.querySelectorAll("button[data-preview-key]")){
+        const original=buttons.get(next.dataset.previewKey);
+        if(!original)continue;
+        original.onclick=next.onclick;
+        if(original.textContent!==next.textContent)original.textContent=next.textContent;
+        cards.set(next.parentNode,original.parentNode);
+        replaceAround(original.parentNode,next.parentNode,new Map([[next,original]]));
+      }
+      replaceAround(body,incoming,cards);
+      replaceAround(prior,node,new Map([[incoming,body]]));
+      prior.renderedContent=node.renderedContent;
+      return;
+    }
     if(old.size && typeof Element.prototype.moveBefore==="function"){
       prior.before(node);
       for(const next of node.querySelectorAll("figure.inline-visual")){

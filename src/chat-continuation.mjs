@@ -15,6 +15,14 @@ export function interruptedAnswer(messages) {
   return -1;
 }
 
+export function continuationContext(messages, answerIndex) {
+  let prompt = answerIndex - 1;
+  while (prompt >= 2 && messages[prompt].role === "user" && !messages[prompt].file &&
+         continuePrompt(messages[prompt].content) && messages[prompt - 1].role === "assistant" &&
+         (messages[prompt - 1].error || messages[prompt - 1].truncated)) prompt -= 2;
+  return messages.slice(0,prompt + 1);
+}
+
 function joinContinuation(draft, suffix, format) {
   if (!draft || suffix.startsWith(draft)) return suffix;
   if (!suffix) return draft;
@@ -58,7 +66,8 @@ export async function streamChatReply({ request, response, signal, onEvent, onRe
         try { event = JSON.parse(packet); }
         catch { throw new Error("模型响应格式异常，回答未完成。"); }
         if (event.error || event.errors?.length) {
-          throw Object.assign(new Error(event.error?.message || event.error || "模型生成中断，请重试。"), {interrupted:event.interrupted === true});
+          throw Object.assign(new Error(event.error?.message || event.error || "模型生成中断，请重试。"),
+            {interrupted:event.interrupted === true,retryableBeforeText:event.retryableBeforeText === true});
         }
         const delta = extractText(event);
         if (delta) { suffix += delta; response.content = draft + suffix; }
@@ -73,12 +82,12 @@ export async function streamChatReply({ request, response, signal, onEvent, onRe
     response.content = joinContinuation(draft, suffix, response.format);
     signal.throwIfAborted();
     if (failure) {
-      // Only reconnect once after observable progress and a transport loss.
-      // Explicit stops, rate limits and output caps stay under user control.
-      if (!attempt && !response.truncated && response.content.trim() && response.content !== draft &&
+      // An explicit transient provider error may occur before the first token.
+      // An unclassified connection loss needs an existing draft to resume.
+      if (!attempt && !response.truncated && (response.content.trim() || failure.retryableBeforeText) &&
           (failure.interrupted || failure instanceof TypeError)) {
         draft = response.content;
-        await onReconnect();
+        await onReconnect(draft);
         continue;
       }
       throw failure;

@@ -18,6 +18,7 @@ import { applyEffort, effortLevels } from "./effort.mjs";
 import { manageConnections, connectionCards, resolveConnection } from "./connections.mjs";
 import { fileInstructions, requestedFormat } from "./file-format.mjs";
 import { previewShell } from "./preview.mjs";
+import { draftPreviewShell } from "./draft-preview.mjs";
 import { museumArt } from "./museum-art.mjs";
 import {slideFont,tunnelArtwork} from "./slide-origin.mjs";
 import { harnessRequest } from "./research-harness.mjs";
@@ -571,7 +572,8 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
-    if (path === "/api/artifact-preview" && request.method === "GET") return previewShell();
+    if (path === "/api/artifact-preview" && request.method === "GET")
+      return url.searchParams.has("draft") ? draftPreviewShell() : previewShell();
     try {
       if(path===verifyPath)return await consumeRenderTicket(request,env);
       if(path.startsWith("/api/internal/research/"))return await harnessRequest(request,env,researchServices);

@@ -39,14 +39,17 @@ if (parent !== window) {
 }
 </script></html>`;
 
-export function previewShell() {
-  return new Response(shell, {headers:{
+export function previewHeaders(scripts) {
+  return {
     "Content-Type":"text/html; charset=utf-8",
-    "Content-Security-Policy":"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'none'; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
+    "Content-Security-Policy":"sandbox allow-scripts; default-src 'none'; script-src "+scripts+"; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'none'; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
     "Referrer-Policy":"no-referrer",
     "X-Content-Type-Options":"nosniff",
     "X-DNS-Prefetch-Control":"off",
     "Permissions-Policy":"camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=(), clipboard-write=(), payment=(), usb=()",
     "Cache-Control":"no-store"
-  }});
+  };
+}
+export function previewShell() {
+  return new Response(shell, {headers:previewHeaders("'unsafe-inline'")});
 }

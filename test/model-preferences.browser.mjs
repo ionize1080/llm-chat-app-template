@@ -449,6 +449,53 @@ test("saved HTML resumes from its CSS boundary after an old empty follow-up and 
   await page.keyboard.press("Escape");
   assert(await preview.evaluate(b=>document.activeElement===b));
 });
+test("HTML preview and source remain usable from the first CSS lines through a disconnect and completion",async()=>{
+  await visit(page);await login(page);
+  await page.evaluate(()=>{
+    const fetchSite=window.fetch;
+    window.fetch=(path,opts)=>path!=="/api/chat"?fetchSite(path,opts):Promise.resolve(new Response(new ReadableStream({
+      start(c){window.pushHtml=event=>c.enqueue(new TextEncoder().encode("data: "+(typeof event==="string"?event:JSON.stringify(event))+"\n\n"));}
+    }),{headers:{"content-type":"text/event-stream"}}));
+  });
+  const chunk=part=>page.evaluate(value=>window.pushHtml({response:value}),part);
+  await page.locator("#input").fill("用 HTML 制作一页潮汐观测笔记");await page.locator("#input").press("Enter");
+  await page.waitForFunction(()=>window.pushHtml);
+  await chunk("~~~html\n<!doctype html><html><head><title>潮汐观测</title><style>\n");
+  const open=page.getByRole("button",{name:"预览草稿",exact:true}), panel=page.locator("#canvas-panel");
+  const spot=await open.boundingBox();assert(spot);
+  await page.mouse.move(spot.x+spot.width/2,spot.y+spot.height/2);await page.mouse.down();
+  const initial=await open.elementHandle();await chunk("body{color:navy}\n");
+  await page.waitForFunction(()=>document.querySelector(".message.assistant").renderedContent.includes("color:navy"));
+  assert(await initial.evaluate(el=>el.isConnected));await page.mouse.up();
+  const draft=panel.frameLocator("iframe[data-draft=true]");
+  await draft.getByText(/正文出现后会自动预览/).waitFor();
+  const policy=(await page.request.get(origin+"/api/artifact-preview?draft")).headers()["content-security-policy"];
+  assert.match(policy,/script-src 'nonce-/);assert.match(policy,/connect-src 'none'/);
+  await panel.getByRole("button",{name:"源码",exact:true}).click();
+  const code=panel.locator("pre code"), lines=Array.from({length:90},(_,i)=>".row"+i+" { margin: 0 }").join("\n");
+  await chunk(lines+"\n");await page.waitForFunction(()=>document.querySelector(".artifact-source")?.textContent.includes(".row89"));
+  const scroller=panel.locator(".artifact-view");
+  assert(await scroller.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<3));
+  await scroller.evaluate(el=>el.scrollTop=0);const textNode=await code.evaluateHandle(el=>el.firstChild);
+  await chunk(".last-line { padding: 2px }\n");await page.waitForFunction(()=>document.querySelector(".artifact-source").textContent.includes(".last-line"));
+  assert(await textNode.evaluate(t=>t.isConnected));assert.equal(await scroller.evaluate(el=>el.scrollTop),0);
+  const observe=panel.getByRole("button",{name:"预览",exact:true});await observe.click();
+  await chunk("</style></head><body><h1>潮汐观测</h1><p>第一天</p><script>document.body.dataset.interactive='yes'</script>");
+  await draft.getByRole("heading",{name:"潮汐观测"}).waitFor();assert.deepEqual(await draft.locator("body").evaluate(b=>[b.dataset.interactive,b.ownerDocument.defaultView.origin]),[undefined,"null"]);
+  const frame=await panel.locator("iframe").elementHandle();
+  await chunk("<p>第二天</p>");await draft.getByText("第二天").waitFor();assert(await frame.evaluate(f=>f.isConnected));
+  const failed=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/"));
+  await page.evaluate(()=>window.pushHtml({error:"服务商未能完成本次请求，可重试或切换模型。"}));await failed;
+  await draft.getByText("第二天").waitFor();assert.match(await panel.locator(".canvas-toolbar small").textContent(),/未完成/);
+  await panel.locator(".canvas-close").click();
+  await page.getByRole("button",{name:"继续生成",exact:true}).click();await page.waitForFunction(()=>document.querySelector("#send").getAttribute("aria-label")==="停止生成");
+  await open.click();await draft.getByText("第二天").waitFor();
+  const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/"));
+  await chunk("</body></html>\n~~~");await page.evaluate(()=>window.pushHtml("[DONE]"));await saved;
+  await panel.frameLocator("iframe").frameLocator("iframe").getByRole("heading",{name:"潮汐观测"}).waitFor();
+  assert.equal(await panel.frameLocator("iframe").frameLocator("iframe").locator("body").getAttribute("data-interactive"),"yes");
+  assert(await panel.locator(".canvas-save").isEnabled());
+});
 test("automatic recovery checkpoints partial output before a second request and preserves an unrelated input draft",async()=>{
   await visit(page);await login(page);
   const requests=[],prefix="~~~html\n<!doctype html><html><title>鸟类观察</title><body><p>正在迁";

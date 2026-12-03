@@ -170,6 +170,21 @@ test("Anthropic text deltas exclude thinking and provider errors never reflect s
   assert.match(text, /Visible/); assert.match(text, /error/); assert(!text.includes("secret-test")); assert(!text.includes("Hidden"));
 });
 
+test("a transient provider error can recover before text and an explicit no-retry or quota response takes precedence", async (t) => {
+  const cases=[["api_error",true],["overloaded_error",true],["timeout_error",false],["rate_limit_error",false]];
+  let index=0;
+  mockFetch(t,async()=>{
+    const [type]=cases[index++];
+    const response=chunks('data: '+JSON.stringify({type:"error",error:{type,message:"private details"}})+'\n\n');
+    if(type==="timeout_error")response.headers.set("x-should-retry","false");
+    return response;
+  });
+  for(const [,retry] of cases){
+    const body=await (await runProvider(model("anthropic"),"secret-test",messages)).text();
+    assert.equal(body.includes('"retryableBeforeText":true'),retry);assert(!body.includes("private details"));
+  }
+});
+
 test("Gemini streaming omits thought parts, authenticates in a header, and converts image data", async (t) => {
   mockFetch(t, async (url, init) => {
     assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-new:streamGenerateContent?alt=sse");

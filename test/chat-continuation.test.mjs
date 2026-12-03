@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { interruptedAnswer, streamChatReply } from "../src/chat-continuation.mjs";
+import { continuationContext, interruptedAnswer, streamChatReply } from "../src/chat-continuation.mjs";
 import { filesIn } from "../src/file-format.mjs";
 
 const prompt = {role:"user",content:"做一个月相 HTML"};
@@ -25,6 +25,8 @@ test("transport loss resumes once from the exact CSS boundary into a single down
 test("recover previously saved failures only across explicit empty continuation attempts", () => {
   const legacy=[prompt,partial,{role:"user",content:"继续"},{role:"assistant",content:"",error:"模型没有返回有效内容"}];
   assert.equal(interruptedAnswer(legacy),1);
+  const chain=[...legacy,{role:"user",content:"继续"},{...partial,format:"",content:prefix+"us:"}];
+  assert.deepEqual(continuationContext(chain,5),[prompt]);
   assert.equal(interruptedAnswer([...legacy.slice(0,2),{role:"user",content:"另一个问题"},legacy[3]]),-1);
   assert.equal(interruptedAnswer([prompt,{...partial,research:true}]),-1);
 });
@@ -35,6 +37,10 @@ test("a second disconnect, an output limit or a provider error never starts a fu
   await capped.read();assert.equal(capped.response.truncated,true);assert.equal(capped.drafts.length,1);
   const denied=fixture(prefix,[[{error:"额度已用尽"}]]);
   await assert.rejects(denied.read,/额度/);assert.deepEqual(denied.drafts,[prefix]);assert.equal(denied.response.content,prefix);
+  const resumed=fixture(prefix,[[{error:"服务商暂时中断",interrupted:true}],[{response:suffix},"[DONE]"]]);
+  await resumed.read();assert.deepEqual(resumed.drafts,[prefix,prefix]);assert.equal(resumed.response.content,prefix+suffix);
+  const early=fixture("",[[{error:"服务商暂时中断",interrupted:true,retryableBeforeText:true}],[{response:prefix+suffix},"[DONE]"]]);
+  await early.read();assert.deepEqual(early.drafts,["",""]);
   const empty=fixture(prefix,[["[DONE]"]]);await assert.rejects(empty.read,/没有收到新的正文/);assert.equal(empty.response.content,prefix);
 });
 test("a complete replacement HTML document, repeated boundary, and unclosed second file retain their boundaries", async () => {

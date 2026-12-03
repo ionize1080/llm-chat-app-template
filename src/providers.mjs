@@ -282,11 +282,14 @@ function payloadFor(model, messages, stream) {
 }
 function parsedText(data, type, streaming) {
   if (data.error || data.errors?.length || data.type === "error" || data.type === "response.failed") {
-    const code=String(data.error?.type || data.error?.code || data.response?.error?.code || "");
-    if(/overload|capacity|server_error/i.test(code))throw issue("服务商当前繁忙，回答未完成，可重试或切换模型。",503);
+    const detail = data.error || data.response?.error || data.errors?.[0];
+    const code = [detail?.type, detail?.code, detail?.status].join(" ");
     if(/rate_limit|quota|insufficient_quota/i.test(code))throw upstreamError(429);
     if(/billing|payment/i.test(code))throw upstreamError(402);
-    throw issue("服务商在生成过程中返回错误，已保留收到的内容，可重新生成。",502);
+    if (/\boverload|capacity|server_error|internal_error|bad_gateway|gateway_timeout|\b50[0234]\b/i.test(code) ||
+        type === "anthropic" && /\b(?:api_error|timeout_error)\b/.test(code))
+      throw Object.assign(issue("服务商暂时中断，可重试或切换模型。",503),{interrupted:true});
+    throw issue("服务商未能完成本次请求，可重试或切换模型。",502);
   }
   if (type === "workers") return extractText(data);
   if (type === "responses") {
@@ -446,7 +449,9 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
       } catch (error) {
         if (finished) return;
         finished = true; clearInterval(heartbeat);
-        controller.enqueue(packet({ error: scope.signal.aborted ? "服务商长时间未返回模型数据，请重试或切换模型。" : error.publicMessage ? error.message : "服务商连接中断，回答未完成。请重试。", ...(!scope.signal.aborted && error instanceof TypeError ? {interrupted:true} : {}) }));
+        const transient = error.interrupted === true && scope.retryAllowed !== false;
+        const interrupted = !scope.signal.aborted && scope.retryAllowed !== false && (error instanceof TypeError || transient);
+        controller.enqueue(packet({ error: scope.signal.aborted ? "服务商长时间未返回模型数据，请重试或切换模型。" : error.publicMessage ? error.message : "服务商连接中断，回答未完成。请重试。", ...(interrupted ? {interrupted:true,retryableBeforeText:transient} : {}) }));
         controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
         scope.cancel(); cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {});
       }
@@ -513,6 +518,7 @@ export async function runProvider(model, key, messages, { stream = true, signal,
       }
     }
     if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
+      scope.retryAllowed = response.headers.get("x-should-retry") !== "false";
       return new Response(normalizedStream(response.body, type, scope, !!body.tools,summaryType), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
     }
     const data = await boundedJSON(response, 16000000);

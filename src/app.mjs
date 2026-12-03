@@ -1,5 +1,5 @@
 import { filesIn, requestedFormat, visualFile, promoteInlineGraphic } from "./file-format.mjs";
-import { continuePrompt, interruptedAnswer, streamChatReply } from "./chat-continuation.mjs";
+import { continuePrompt, continuationContext, interruptedAnswer, streamChatReply } from "./chat-continuation.mjs";
 import {inlineFigures,commitMessage} from "./inline-visual.mjs";
 import { artifactCard, createCanvas, download } from "./artifacts.mjs";
 import {missingSlideNotes,requestsNotesOnEverySlide,slides} from "./office.mjs";
@@ -421,6 +421,7 @@ function render(streaming = false, completed = null, visibleLength) {
         file.stopped = !!(m.error || m.truncated || halted);
         if (generating && !halted && (unfinished || visualFile(file.format))) file.draft = true;
         const card=artifactCard(file,toast,()=>canvas.show(key,file));
+        card.querySelector("button").dataset.previewKey = key;
         body.append(card);
         if(file.format==="pptx" && !generating && !file.stopped && !file.draft && prompt?.role==="user" && requestsNotesOnEverySlide(promptText(prompt))){
           let missing=[];
@@ -453,7 +454,8 @@ function render(streaming = false, completed = null, visibleLength) {
     if (m.error) {
       const err = document.createElement("p");
       err.className = "error-text";
-      err.textContent = m.error;
+      err.textContent = !m.content && m.error === "服务商在生成过程中返回错误，已保留收到的内容，可重新生成。" ?
+        "服务商本次没有返回正文，可重试或切换模型。" : m.error;
       body.append(err);
     }
     if (m.truncated && !m.error) {
@@ -755,7 +757,10 @@ async function generate(retry = false, resume = false) {
   const resumeIndex = mode === "chat" && (resume || retryContinuation || !retry && !attachment && continuePrompt(text)) ? interruptedAnswer(messages) : -1;
   const partial = messages[resumeIndex];
   if (resume && !partial) return;
-  const earlierTurns = partial ? messages.slice(0,resumeIndex) : null;
+  const earlierTurns = partial ? continuationContext(messages,resumeIndex) : null;
+  const savedSources = partial?.sources?.length ? partial.sources :
+    partial && messages.slice(resumeIndex + 1).findLast(m => m.role === "assistant" && m.sources?.length)?.sources;
+  const partialFormat = partial && (partial.format || filesIn(partial.content,true).at(-1)?.format || requestedFormat(earlierTurns.at(-1)?.content));
   const previousAnswer = (retry || partial) && messages.at(-1)?.role === "assistant" ? messages.pop() : null;
   const priorFormat=previousAnswer?.primaryFormat || (previousAnswer?.research && previousAnswer.format==="md"?requestedFormat(promptText(messages.at(-1))):"") || previousAnswer?.format || "";
   showNotice();
@@ -791,10 +796,10 @@ async function generate(retry = false, resume = false) {
     activity:"connecting",
     model: mode === "image" ? "FLUX.1 Schnell" : selected.name,
     search,...(research?{research:true}:{}),
-    ...(search ? {searched:!!partial?.searched} : {}),
-    ...(partial?.sources?.length ? {sources:partial.sources} : {}),
+    ...(search ? {searched:!!partial?.searched || !!savedSources?.length} : {}),
+    ...(savedSources?.length ? {sources:savedSources} : {}),
     ...(partial?.summary ? {summary:partial.summary} : {}),
-    format: partial ? partial.format || requestedFormat(earlierTurns.at(-1)?.content) : mode === "chat" ? requestedFormat(promptText(messages.at(-1)), $("#file-format").value || priorFormat, messages.at(-2)?.format) || (research?"md":"") : "",
+    format: partial ? partialFormat : mode === "chat" ? requestedFormat(promptText(messages.at(-1)), $("#file-format").value || priorFormat, messages.at(-2)?.format) || (research?"md":"") : "",
   };
   if(research)response.primaryFormat=response.format;
   messages.push(response);
@@ -869,7 +874,8 @@ async function generate(retry = false, resume = false) {
         return r;
       };
       await streamChatReply({request,response,signal:activeController.signal,
-        onReconnect:() => {
+        onReconnect:draft => {
+          if (!draft) { showNotice("模型服务暂时中断，正在重试一次…"); return; }
           showNotice("连接中断，正在从已收到的正文继续…");
           return save(selected.id,[...messages.slice(0,-1),{...response,error:"连接中断，草稿已保留。"}]);
         },

@@ -25,8 +25,9 @@ export function artifactCard(file,notify,open) {
   const card = el("section");
   card.className = "artifact-card";
   const description = el("div");
-  description.append(el("small",[file.format.toUpperCase(),file.draft && file.stopped ? "未完成" : ""].filter(Boolean).join(" · ")),el("strong",file.title));
-  card.append(description,button(file.draft && visualFile(file.format) ? "查看草稿" : "预览",open));
+  const draftStatus = file.draft && visualFile(file.format) ? (file.stopped ? "未完成" : "生成中") : "";
+  description.append(el("small",[file.format.toUpperCase(),draftStatus].filter(Boolean).join(" · ")),el("strong",file.title));
+  card.append(description,button(file.draft && visualFile(file.format) ? "预览草稿" : "预览",open));
   if (visualFile(file.format) && !file.draft) card.append(button("复制代码",() =>
     navigator.clipboard.writeText(file.content).then(()=>notify("代码已复制"),()=>notify("复制失败，请手动选择代码。"))));
   if (!file.draft) {
@@ -52,7 +53,7 @@ export function createCanvas(notify) {
   const controls = panel.querySelector(".canvas-controls"), preview = controls.querySelector(".canvas-preview");
   const source = controls.querySelector(".canvas-source"), replay = controls.querySelector(".canvas-replay");
   const expand = panel.querySelector(".canvas-expand");
-  let active = null, latest, painted, timer, handshakeTimer, pendingFrame, stopOffice;
+  let active = null, latest, painted, timer, handshakeTimer, pendingFrame, draftPort, stopOffice;
   let mode = "preview", interacted = false, openedAutomatically=false;
   const splitter=panel.querySelector(".canvas-resizer"),desktop=matchMedia("(min-width:980px)");
   let preferredWidth=0,drag,opener;
@@ -116,6 +117,7 @@ export function createCanvas(notify) {
   function discardFrame() {
     clearTimeout(handshakeTimer);
     pendingFrame = null;
+    draftPort?.close(); draftPort = null;
   }
   function close(restore = false) {
     clearTimeout(timer);
@@ -149,51 +151,81 @@ export function createCanvas(notify) {
   window.addEventListener("message",event => {
     if (!pendingFrame || event.source !== pendingFrame.contentWindow || event.origin !== "null" ||
         event.data !== "veaix-preview-ready" || event.ports.length !== 1) return;
-    discardFrame();
-    const doc = latest.format === "svg" ? '<!doctype html><meta charset="utf-8"><style>html,body{height:100%;margin:0}body>svg{display:block;width:100%;height:100%}</style>' + latest.content : latest.content;
-    event.ports[0].postMessage(doc);
-    event.ports[0].close();
+    clearTimeout(handshakeTimer);
+    const isDraft = pendingFrame.dataset.draft === "true";
+    pendingFrame = null;
+    if (isDraft) {
+      draftPort = event.ports[0];
+      sendDraft();
+    } else {
+      event.ports[0].postMessage(visualDocument(latest));
+      event.ports[0].close();
+    }
   });
+  function visualDocument(file) {
+    return file.format === "svg" ? '<!doctype html><meta charset="utf-8"><style>html,body{height:100%;margin:0}body>svg{display:block;width:100%;height:100%}</style>' + file.content : file.content;
+  }
+  function sendDraft() {
+    draftPort?.postMessage({html:visualDocument(latest),stopped:!!latest.stopped});
+  }
+  function openFrame(file) {
+    discardFrame();
+    const frame = el("iframe"); frame.title = file.title;
+    frame.dataset.draft = String(!!file.draft);
+    frame.setAttribute("sandbox","allow-scripts"); frame.referrerPolicy = "no-referrer";
+    frame.src = "/api/artifact-preview" + (file.draft ? "?draft" : "");
+    pendingFrame = frame; view.replaceChildren(frame);
+    handshakeTimer = setTimeout(() => {
+      discardFrame();
+      view.replaceChildren(el("p","预览未能加载。可点击重播，或切换到源码。"));
+    },12000);
+  }
+  function showSource(file) {
+    let code = view.querySelector("pre.artifact-source > code");
+    const follow = !code || view.scrollHeight - view.scrollTop - view.clientHeight < 24;
+    if (!code) {
+      discardFrame();
+      const pre = el("pre"); pre.className = "artifact-source"; pre.tabIndex = 0;
+      code = el("code"); code.append(document.createTextNode("")); pre.append(code); view.replaceChildren(pre);
+    }
+    const text = code.firstChild;
+    if (painted?.mode === "source" && file.content.startsWith(painted.content) && text.length === painted.content.length)
+      text.appendData(file.content.slice(painted.content.length));
+    else text.data = file.content;
+    if (follow && file.draft) view.scrollTop = view.scrollHeight;
+  }
   function paint() {
     clearTimeout(timer); timer = null;
     const file = latest;
-    if (!file || (painted?.content === file.content && painted?.format === file.format && painted?.draft === file.draft && painted?.mode === mode)) return;
+    if (!file || (painted?.content === file.content && painted?.format === file.format && painted?.draft === file.draft && painted?.stopped === file.stopped && painted?.mode === mode)) return;
     const at = view.scrollTop;
-    discardFrame();
     stopOffice?.(); stopOffice=null;
     if (visualFile(file.format)) {
-      const showSource = mode === "source" || !!file.draft;
-      preview.setAttribute("aria-pressed",String(!showSource)); source.setAttribute("aria-pressed",String(showSource));
-      preview.disabled = !!file.draft; replay.disabled = showSource;
-      if (showSource) {
-        const pre = el("pre"); pre.className = "artifact-source"; pre.tabIndex = 0;
-        pre.append(el("code",file.content)); view.replaceChildren(pre);
-      } else {
-        const frame = el("iframe"); frame.title = file.title;
-        frame.setAttribute("sandbox","allow-scripts"); frame.referrerPolicy = "no-referrer";
-        frame.src = "/api/artifact-preview"; pendingFrame = frame; view.replaceChildren(frame);
-        handshakeTimer = setTimeout(() => {
-          discardFrame();
-          view.replaceChildren(el("p","预览未能加载。可点击重播，或切换到源码。"));
-        },12000);
-      }
+      const sourceMode = mode === "source";
+      preview.setAttribute("aria-pressed",String(!sourceMode)); source.setAttribute("aria-pressed",String(sourceMode));
+      replay.disabled = sourceMode;
+      if (sourceMode) showSource(file);
+      else if (file.draft && painted?.draft && painted.mode === "preview" && (draftPort || pendingFrame)) sendDraft();
+      else openFrame(file);
     } else if (file.format === "answer") {
+      discardFrame();
       const article = file.body.cloneNode(true);
       article.classList.add("canvas-answer");
       article.querySelectorAll(".artifact-card").forEach(card=>card.remove());
       view.replaceChildren(article);
     } else {
+      discardFrame();
       stopOffice=officeView(view,file);
     }
-    view.scrollTop = at;
-    painted = {content:file.content,format:file.format,draft:file.draft,mode};
+    if (!visualFile(file.format)) view.scrollTop = at;
+    painted = {content:file.content,format:file.format,draft:file.draft,stopped:file.stopped,mode};
   }
   preview.onclick = () => { mode = "preview"; paint(); };
   source.onclick = () => { mode = "source"; paint(); };
   replay.onclick = () => { painted = null; paint(); };
   function show(key,file) {
     if (key !== active) {
-      clearTimeout(timer); timer = null; painted = null; mode = "preview"; view.replaceChildren(); view.scrollTop = 0;
+      clearTimeout(timer); timer = null; discardFrame(); painted = null; mode = "preview"; view.replaceChildren(); view.scrollTop = 0;
     }
     latest = file; active = key;
     panel.hidden = false; document.body.classList.add("canvas-open");sizeCanvas();syncOverlay();
@@ -202,8 +234,8 @@ export function createCanvas(notify) {
     save.hidden = file.format === "answer"; save.disabled = !!file.draft;
     copy.hidden = !visualFile(file.format); copy.disabled = !!file.draft;
     controls.hidden = !visualFile(file.format);
-    if (!painted || !file.draft) paint();
-    else if (!timer) timer = setTimeout(paint,300);
+    if (!painted || !file.draft || file.stopped) paint();
+    else if (!timer) timer = setTimeout(paint,mode === "source" ? 90 : 450);
   }
   return {
     show(key,file) {
