@@ -408,6 +408,63 @@ test("model search field stays in place when filters empty the list", async () =
   }
 });
 
+test("saved HTML resumes from its CSS boundary after an old empty follow-up and downloads on mobile",async()=>{
+  const id=randomUUID(), title="月相展签", prefix="为你制作的展签。\n~~~html\n<!doctype html><html><title>月相展签</title><style>.phase{border-radi";
+  const rest="us:1rem}</style><body><h1>月相展签</h1><p>月相随日月相对位置改变。</p></body></html>\n~~~";
+  const record={title,mode:"chat",model:base.id,messages:[
+    {role:"user",content:"制作月相 HTML"},{role:"assistant",content:prefix,error:"连接提前结束",format:"html"},
+    {role:"user",content:"继续"},{role:"assistant",content:"",error:"模型没有返回有效内容"}
+  ]};
+  await db.prepare("INSERT INTO conversations VALUES(?,?,?,?)").bind(id,title,JSON.stringify(record),123).run();
+  await page.setViewportSize({width:320,height:667});
+  await visit(page);await login(page);await visit(page,"/?chat="+id);
+  const resume=page.locator(".message.assistant").first().getByRole("button",{name:"继续生成",exact:true});
+  await resume.waitFor();await capture(page,"mobile-interrupted");
+  const requests=[];
+  await page.route("**/api/chat",route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:rest})+"\n\ndata: [DONE]\n\n"});
+  });
+  const saved=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/history/"+id && r.request().method()==="PUT");
+  await page.locator("#input").fill("继续");await page.locator("#input").press("Enter");await saved;
+  assert.equal(requests.length,1);assert.equal(requests[0].continuation,true);assert.equal(requests[0].format,"html");
+  assert.deepEqual(requests[0].messages.map(m=>m.content),[record.messages[0].content,prefix,"继续"]);
+  const history=await browserApi(page,"/api/history/"+id);
+  assert.equal(history.messages.length,4);assert.equal(history.messages.at(-1).content,prefix+rest);assert(!history.messages.at(-1).error);
+  await visit(page,"/?chat="+id);
+  const card=page.locator(".message.assistant").last().locator(".artifact-card");
+  const preview=card.getByRole("button",{name:"预览",exact:true});await preview.waitFor();
+  const layout=await card.evaluate(el=>{
+    const title=el.querySelector("strong").getBoundingClientRect(),button=el.querySelector("button").getBoundingClientRect();
+    return {titleBottom:title.bottom,buttonTop:button.top,leftOffset:button.x-title.x};
+  });
+  assert(layout.buttonTop>=layout.titleBottom,JSON.stringify(layout));assert(Math.abs(layout.leftOffset)<=1);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  const download=page.waitForEvent("download");await card.getByRole("button",{name:"下载",exact:true}).click();
+  const file=await download;assert.match(await readFile(await file.path(),"utf8"),/border-radius:1rem/);
+  await capture(page,"mobile-recovered");
+  await preview.click();
+  assert(await page.locator("#canvas-panel").evaluate(p=>p.getAttribute("aria-modal")==="true" && p.contains(document.activeElement)));
+  assert(await page.locator("main").evaluate(m=>m.inert));
+  await page.keyboard.press("Escape");
+  assert(await preview.evaluate(b=>document.activeElement===b));
+});
+test("automatic recovery checkpoints partial output before a second request and preserves an unrelated input draft",async()=>{
+  await visit(page);await login(page);
+  const requests=[],prefix="~~~html\n<!doctype html><html><title>鸟类观察</title><body><p>正在迁";
+  await page.route("**/api/chat",route=>{
+    requests.push(route.request().postDataJSON());
+    const text=[prefix,"徙","的鸟群。</p></body></html>\n~~~"][requests.length-1];
+    return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:text})+"\n\n"+(requests.length===3?"data: [DONE]\n\n":"")});
+  });
+  const field=page.locator("#input");await field.fill("制作鸟类观察 HTML");await field.press("Enter");
+  const resume=page.getByRole("button",{name:"继续生成",exact:true});await resume.waitFor();
+  assert.equal(requests.length,2);assert.equal(requests[1].messages.at(-2).content,prefix);
+  await field.fill("留给下一轮的问题");
+  await resume.click();await page.locator(".artifact-card").getByRole("button",{name:"下载",exact:true}).waitFor();
+  assert.equal(requests[2].messages.at(-2).content,prefix+"徙");assert.equal(await field.inputValue(),"留给下一轮的问题");
+  assert.equal(await page.locator(".message.assistant").count(),1);
+});
 test("history scrolls by wheel and keyboard without consuming space for a scrollbar",async()=>{
   for(let n=0;n<35;n++) await historyEntry("历史 "+n,base.id,"chat",n+1);
   await visit(page);await login(page);

@@ -592,3 +592,33 @@ body:not(.dark) .inline-frame{color-scheme:light}body.dark .inline-frame{color-s
 .deck-editor>div{display:flex;gap:.6rem;justify-content:flex-end;flex-wrap:wrap;margin-top:.75rem}
 .deck-editor button{font:inherit;padding:.4rem .7rem;border-radius:5px}
 .deck-editor button:first-child{margin-right:auto}
+
+/* Keep the reading column and its composer on the same edges, including in split view. */
+main {--reading-gutter:clamp(16px,3vw,32px)}
+main :is(.welcome,.message,.composer-area) {max-width:872px;padding-inline:var(--reading-gutter)}
+.canvas-open main {--reading-gutter:16px}
+.suggestions button {
+  display:grid;grid-template-columns:20px minmax(0,1fr);align-content:start;
+  align-items:start;column-gap:10px;padding:16px 6px;border-radius:0;
+}
+.suggestions button>span {position:static;grid-row:1 / span 2;align-self:start;margin-top:2px}
+.suggestions small {grid-column:2}
+.message.assistant {container-type:inline-size}
+.artifact-card {flex-wrap:wrap}
+.artifact-card strong {line-height:1.45}
+.artifact-card small {margin-bottom:3px}
+.message-actions:has(.resume-answer) {margin-inline-start:0;gap:6px}
+.message-actions .resume-answer {background:var(--tint);color:var(--success);border:1px solid var(--edge);font-weight:600}
+.message-actions .resume-answer:hover {background:var(--subtle);color:var(--text)}
+@container (max-width:480px) {
+  .artifact-card>div:first-child {flex:1 0 100%}
+  .artifact-card {gap:8px;padding:12px}
+  .artifact-card :is(button,.report-export) {min-height:40px}
+}
+@media (max-width:760px) {
+  .suggestions button {grid-template-columns:18px minmax(0,1fr);column-gap:8px;padding:14px 0}
+}
+@media (max-width:380px) {
+  #web-search,#generation-options {width:40px;height:42px;flex:none;justify-content:center;padding:0}
+  #web-search>span:last-child,#generation-options>span:not(:first-child) {display:none}
+}

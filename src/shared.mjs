@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 // Workers AI retired these built-in routes on November 20, 2026.
 export const RECENT_MODEL_LIMIT = 5;
 export const retiredModels = new Map([
@@ -55,9 +56,10 @@ export function extractText(x) {
   if (typeof value === "string") return value;
   return Array.isArray(value) ? value.filter(p=>p?.type === "text" || p?.type === "output_text").map(p=>typeof p.text === "string" ? p.text : "").join("") : "";
 }
-export function cleanAnswer(s) {
-  const answer = s.replace(/^(?:\s*<think>[\s\S]*?(?:<\/think>|$))+/i,"").trim();
-  return /^<final>/i.test(answer) ? answer.slice(7).replace(/<\/final>$/i,"").trim() : answer;
+export function cleanAnswer(s, keepTrailing = false) {
+  let answer = s.replace(/^(?:\s*<think>[\s\S]*?(?:<\/think>|$))+/i,"").trimStart();
+  if (/^<final>/i.test(answer)) answer = answer.slice(7).replace(/<\/final>\s*$/i,"").trimStart();
+  return keepTrailing ? answer : answer.trimEnd();
 }
 // Some text-only gateways wrap a private preamble in the answer field. Filter
 // it before forwarding SSE, even when the delimiters cross packet boundaries.
@@ -87,11 +89,11 @@ export function isCN(request) {
 }
 export async function readJSON(request, max = 2000000) {
   if (Number(request.headers.get("content-length")) > max)
-    throw new Error("请求过大");
+    throw publicError("请求过大");
   if (!request.headers.get("content-type")?.includes("application/json"))
-    throw new Error("需要 JSON 请求");
+    throw publicError("需要 JSON 请求");
   const reader = request.body?.getReader();
-  if (!reader) throw new Error("缺少请求内容");
+  if (!reader) throw publicError("缺少请求内容");
   let n = 0;
   const chunks = [];
   while (true) {
@@ -100,7 +102,7 @@ export async function readJSON(request, max = 2000000) {
     n += value.byteLength;
     if (n > max) {
       await reader.cancel();
-      throw new Error("请求过大");
+      throw publicError("请求过大");
     }
     chunks.push(value);
   }
@@ -114,5 +116,5 @@ export async function readJSON(request, max = 2000000) {
     const parsed=JSON.parse(new TextDecoder().decode(data));
     if (!parsed || typeof parsed!=="object" || Array.isArray(parsed)) throw new Error();
     return parsed;
-  } catch { throw Object.assign(new Error("请求 JSON 格式不正确。"),{status:400}); }
+  } catch { throw publicError("请求 JSON 格式不正确。",400); }
 }

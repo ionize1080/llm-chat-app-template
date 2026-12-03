@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 const common = ["low","medium","high"];
 export function effortLevels(model) {
   if (!model) return [];
@@ -14,7 +15,7 @@ export function effortLevels(model) {
 }
 export function applyEffort(body, model, effort, type) {
   if (!effort || effort === "auto") return;
-  if (!effortLevels(model).includes(effort)) throw Object.assign(new Error("此模型不支持所选思考等级。"),{status:400});
+  if (!effortLevels(model).includes(effort)) throw publicError("此模型不支持所选思考等级。",400);
   if (type === "anthropic") body.output_config = {effort};
   else if (type === "responses" || model.provider === "openrouter") body.reasoning = {effort};
   else body.reasoning_effort = effort;

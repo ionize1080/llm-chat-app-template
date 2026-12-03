@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 import { publicURL } from "./search.mjs";
 import { MODELS, retiredModels } from "./shared.mjs";
 import { savedResearchState } from "./research-state.mjs";
@@ -9,9 +10,9 @@ const uploaded = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const generated = /^\/api\/media\/[a-f0-9-]{36}$/;
 const short = (value,max) => typeof value === "string" ? value.slice(0,max) : "";
 export function historyRecord(body) {
-  if (!Array.isArray(body?.messages) || body.messages.length > 200) throw new Error("历史记录格式错误");
+  if (!Array.isArray(body?.messages) || body.messages.length > 200) throw publicError("历史记录格式错误");
   const messages = body.messages.map(m => {
-    if (!m || !["user","assistant"].includes(m.role) || typeof m.content !== "string") throw new Error("历史记录消息格式错误");
+    if (!m || !["user","assistant"].includes(m.role) || typeof m.content !== "string") throw publicError("历史记录消息格式错误");
     const message = {role:m.role,content:m.content};
     if (m.role === "user") {
       if (typeof m.display === "string") message.display = m.display;
@@ -56,8 +57,8 @@ export async function saveRecord(db,id,record,revision) {
     // Older clients did not send a revision.
     query=db.prepare("INSERT INTO conversations(id,title,data,updated) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,data=excluded.data,updated=max(conversations.updated+1,excluded.updated) RETURNING updated")
       .bind(id,record.title,data,now);
-  } else throw new Error("历史记录版本格式错误");
+  } else throw publicError("历史记录版本格式错误");
   const row = await query.first();
-  if (!row) throw Object.assign(new Error("其他窗口已修改或删除这段对话。"),{status:409});
+  if (!row) throw publicError("其他窗口已修改或删除这段对话。",409);
   return row.updated;
 }

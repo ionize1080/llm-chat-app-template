@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 import { fetchWeb } from "agents/webfetch";
 import { webSearch, searchJSON, publicURL, officialSource, publicSearchText, cacheSlot, searchLifetime } from "./search.mjs";
 import { forbidden } from "./moderation.mjs";
@@ -87,7 +88,7 @@ export async function advanceResearch(env,messages,options,c,services={}) {
   const words=terms(context.join(" ")+" "+question);
   const edit=(stage,extra={})=>progress({stage,plan:c.plan,searches:c.searches,pages:c.pages,count:c.evidence.length,items:c.items,allowance:c.allowance,cache:stats,...extra});
   const checked=async value=>{
-    if(cn && (forbidden(value) || !checkQuery || !(await checkQuery(env,[{role:"user",content:value}]))))throw Object.assign(new Error(REFUSAL),{status:400});
+    if(cn && (forbidden(value) || !checkQuery || !(await checkQuery(env,[{role:"user",content:value}]))))throw publicError(REFUSAL,400);
   };
   const finish=async reason=>{
     c.phase="synthesis";c.limitReason=reason||"";delete c.inFlight;
@@ -166,8 +167,15 @@ export async function advanceResearch(env,messages,options,c,services={}) {
       try{
         const slot=await cacheSlot(origin,scope,["research-page-v1",cn,node.url],searchLifetime(question));
         onCache("page",!!slot.hit);
-        const page=slot.hit||await read(env,node.url,signal);signal.throwIfAborted();
-        if(page.status<200 || page.status>=300 || !page.content?.trim())throw Error("unavailable");
+        let page = slot.hit;
+        if (!page) {
+          // The SDK throws for some publisher responses, including bot checks.
+          // Access to a single page is independent of model and policy errors.
+          try { page = await read(env,node.url,signal); }
+          catch { signal.throwIfAborted(); }
+        }
+        signal.throwIfAborted();
+        if(!page || page.status<200 || page.status>=300 || !page.content?.trim())throw Error("unavailable");
         const {selected,gap}=services.strict?await selectedExcerpt(env,page,question,c.plan,words,decide):{selected:excerpt(page.content,words),gap:""};
         const outgoing=pageLinks(page.content,page.finalUrl||node.url).sort((a,b)=>score(b.title,words)-score(a.title,words)).slice(0,48);
         await checked(JSON.stringify([page.title,selected,outgoing]));

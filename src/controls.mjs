@@ -1,3 +1,11 @@
+export function syncWorkspaceInert() {
+  const drawer = document.body.classList.contains("sidebar-open");
+  const canvas = document.querySelector("#canvas-panel").getAttribute("aria-modal") === "true";
+  document.querySelector("main").inert = drawer || canvas;
+  document.querySelector(".skip-link").inert = drawer || canvas;
+  document.querySelector("#sidebar").inert = canvas || !drawer && matchMedia("(max-width:760px)").matches;
+}
+
 export function initGenerationOptions(triggerSelector="#generation-options", panelSelector="#generation-panel") {
   const trigger = document.querySelector(triggerSelector);
   const panel = document.querySelector(panelSelector);

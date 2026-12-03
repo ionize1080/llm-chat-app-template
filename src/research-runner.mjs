@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 import {advanceResearch,newInvestigation,researchFindings,reportGuide,sourceCards} from "./research.mjs";
 import {researchState} from "./research-state.mjs";
 import {activeResearch,approvalWaitMs} from "./research-config.mjs";
@@ -139,7 +140,7 @@ export async function researchUnit(env,id,generation,index,services,executor="cl
       if(!input.composeOnly && !cursor.evidence.length && !cursor.limitReason && cursor.searches<100){
         cursor.phase="act";cursor.action={action:"search",query:cursor.queries.at(-1)||input.messages.at(-1).content.split("<uploaded_document")[0].slice(0,300)};cursor.inFlight=true;cursor.failures=0;
         guard(await (await putCursor(cursor)).run());
-        throw Object.assign(new Error("这次未取得网页证据，已保存计划，可以继续检索。"),{status:503});
+        throw publicError("这次未取得网页证据，已保存计划，可以继续检索。",503);
       }
       progress={...progress,stage:"research-synthesis",detail:progress.stage==="research-synthesis"?progress.detail:""};
       guard(await db.prepare("UPDATE research_jobs SET status='running',progress=?,updated=max(updated+1,?) WHERE "+gate).bind(JSON.stringify(progress),now(),...args).run());

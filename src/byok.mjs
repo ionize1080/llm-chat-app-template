@@ -1,7 +1,8 @@
+import { publicError as fail } from "./public-error.mjs";
 import { PROVIDERS, discoverModels } from "./providers.mjs";
 
 const encode = new TextEncoder();
-const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+
 const bytesToBase64 = (bytes) => btoa(String.fromCharCode(...bytes));
 const base64ToBytes = (value) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 const schemas = new WeakMap();

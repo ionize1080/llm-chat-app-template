@@ -403,7 +403,7 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
             const tail = filterAnswer("",true);
             if (tail) { anyText = true; controller.enqueue(packet({response:tail})); }
             if (!anyText && !requested) controller.enqueue(packet({ error: limited ? "模型在输出正文前已用完输出额度。可调低思考等级或调整网关输出上限后重试。" : "模型未返回文本，请重试或切换模型。" }));
-            else if (done && !terminal) controller.enqueue(packet({ error: "服务商连接提前结束，回答可能不完整。请重试。" }));
+            else if (done && !terminal) controller.enqueue(packet({ error: "服务商连接提前结束，回答可能不完整。请重试。", interrupted:true }));
             controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
             await iterator.return(); return;
           }
@@ -446,7 +446,7 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
       } catch (error) {
         if (finished) return;
         finished = true; clearInterval(heartbeat);
-        controller.enqueue(packet({ error: scope.signal.aborted ? "服务商长时间未返回模型数据，请重试或切换模型。" : error.publicMessage ? error.message : "服务商连接中断，回答未完成。请重试。" }));
+        controller.enqueue(packet({ error: scope.signal.aborted ? "服务商长时间未返回模型数据，请重试或切换模型。" : error.publicMessage ? error.message : "服务商连接中断，回答未完成。请重试。", ...(!scope.signal.aborted && error instanceof TypeError ? {interrupted:true} : {}) }));
         controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
         scope.cancel(); cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {});
       }

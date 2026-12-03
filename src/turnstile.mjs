@@ -1,7 +1,8 @@
+import { publicError as issue } from "./public-error.mjs";
 const encoder = new TextEncoder();
 const cookieName = "__Host-veaix-guest";
 const guestLifetime = 8 * 3600 * 1000;
-const issue = (message,status) => Object.assign(new Error(message),{status});
+
 export async function verifyChallenge(request,env,token,action) {
   if (!env.TURNSTILE_SECRET) throw issue("人机验证暂不可用，请稍后重试。",503);
   if (typeof token !== "string" || !token || token.length > 2048) throw issue("请先完成人机验证。",428);

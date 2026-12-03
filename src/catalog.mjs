@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 import { MODELS } from "./shared.mjs";
 import { PROVIDERS, discoverModels } from "./providers.mjs";
 import { getKey, listKeys, providerInfo, storageAvailable } from "./byok.mjs";
@@ -108,13 +109,13 @@ export function parseRemoteModel(id) {
 
 export async function resolveRemoteModel(env, owner, id, signal) {
   const parsed = parseRemoteModel(id);
-  if (!parsed) throw Object.assign(new Error("模型不存在，请刷新模型目录。"), { status: 400 });
+  if (!parsed) throw publicError("模型不存在，请刷新模型目录。",400);
   providerInfo(parsed.provider);
   const credential = await getKey(env, owner, parsed.provider);
   const models = parsed.provider === "openrouter"
     ? (await publicCatalog(false)).models
     : await nativeCatalog(env, owner, parsed.provider, false, signal, credential);
   const model = models.find((m) => m.id === id);
-  if (!model) throw Object.assign(new Error("该模型已下线或当前密钥没有访问权限，请刷新模型目录。"), { status: 400 });
+  if (!model) throw publicError("该模型已下线或当前密钥没有访问权限，请刷新模型目录。",400);
   return { model, key: credential.key };
 }

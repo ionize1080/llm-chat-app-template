@@ -1,7 +1,7 @@
+import { publicError as fail } from "./public-error.mjs";
 import { sealConnectionKey, openKey, validateKey } from "./byok.mjs";
 import { fetchModelList } from "./providers.mjs";
 
-const fail = message => Object.assign(new Error(message), { status: 400 });
 const schemas = new WeakMap();
 async function database(env) {
   if (!schemas.has(env.DB)) schemas.set(env.DB, env.DB.prepare(

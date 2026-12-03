@@ -337,6 +337,45 @@ test("premium models use only server configured gateway and output cap", async (
   assert.equal(recorded.o.gateway.id, "veaix-chat");
   assert.equal(recorded.p.max_completion_tokens, undefined);
 });
+test("resuming a research HTML uses the original public topic for search and the private draft only for generation", async () => {
+  const topic="做一个美股研究 HTML，主要是 QQQ 和 VOO", marker="private-draft-note";
+  const source="https://investor.vanguard.com/investment-products/etfs/profile/voo";
+  const queries=[], decisions=[], generations=[];
+  const request=signedRequest({search:true,continuation:true,format:"html",messages:[
+    {role:"user",content:topic},{role:"assistant",content:"~~~html\n<!doctype html><html><style>/* "+marker+" */"},{role:"user",content:"继续"}
+  ]});
+  const response=await worker.fetch(request,{RATE:rate,DB,AI:{
+    websearch:async({query})=>{queries.push(query);return Response.json({items:[{title:"VOO fund facts",url:source}]});},
+    run:async(_model,input)=>{
+      const system=input.messages[0].content;
+      if(system.startsWith("Decide whether") || system.startsWith("Review the")){
+        decisions.push(JSON.stringify(input.messages));
+        return {response:system.startsWith("Decide whether")?'{"search":true,"query":"QQQ VOO fund facts"}':'{"ids":[0]}'};
+      }
+      generations.push(input.messages);
+      return {response:"</style></html>\n~~~"};
+    }
+  }});
+  assert.equal(response.status,200);assert.match(await response.text(),/<\/style>/);
+  assert(queries.length>0);assert(queries.every(query=>/QQQ|VOO/i.test(query) && !query.includes(marker)));
+  assert(decisions.every(decision=>!decision.includes(marker)));
+  assert.equal(generations.length,1);
+  assert(generations[0].some(m=>m.role==="assistant" && m.content.includes(marker)));
+  assert.match(generations[0].at(-1).content,/exact next character/);
+  assert(generations[0].at(-1).content.includes(source));
+});
+test("nonstreaming moderated replies preserve an output cap so the saved text can be continued", async () => {
+  let screenings=0;
+  const response=await worker.fetch(signedRequest({messages:[{role:"user",content:"讲一个月亮的故事"}]},"CN"),{RATE:rate,DB,AI:{
+    run:async(_model,input)=>{
+      if(input.messages[0].content.startsWith("You classify")){screenings++;return {response:"ALLOW"};}
+      return {response:"月亮升起",choices:[{finish_reason:"length"}]};
+    }
+  }});
+  const body=await response.text();
+  assert.equal(response.status,200);assert.equal(screenings,2);
+  assert.match(body,/月亮升起/);assert.match(body,/"truncated":true/);
+});
 test("search excludes attachments and returns verifiable source metadata", async () => {
   let search, generation;
   const response = await worker.fetch(
@@ -452,6 +491,13 @@ test("daily paid limit stops generation", async () => {
     { RATE: rate, DB: limitDB },
   );
   assert.equal(response.status, 429);
+});
+test("unclassified upstream HTTP details stay out of a user-facing error",async()=>{
+  const response=await worker.fetch(signedRequest({model:"@cf/zai-org/glm-4.7-flash",messages:[{role:"user",content:"你好"}]}),{
+    RATE:rate,DB,AI:{run:async()=>{throw Object.assign(Error("internal publisher diagnostic"),{status:502});}}
+  });
+  assert.equal(response.status,502);
+  const body=await response.json();assert.match(body.error,/上游服务/);assert.doesNotMatch(body.error,/internal publisher/);
 });
 test("query planner uses free inference, excludes attachments and refines long questions", async () => {
   let query, planner;

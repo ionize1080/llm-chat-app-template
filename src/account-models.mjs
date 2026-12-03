@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 import { MODELS, RECENT_MODEL_LIMIT } from "./shared.mjs";
 import { parseRemoteModel } from "./catalog.mjs";
 
@@ -33,9 +34,9 @@ export async function readRecentModels(db, owner) {
 export async function rememberModel(db, owner, model, usedAt) {
   const custom = typeof model === "string" && /^custom:[a-f0-9-]{36}:[a-zA-Z0-9][\w.\-/:@+]{0,199}$/.test(model);
   if (!MODELS.some(m => m.id === model) && !custom && !parseRemoteModel(model))
-    throw Object.assign(new Error("模型标识无效。"), { status: 400 });
+    throw publicError("模型标识无效。",400);
   if (!Number.isFinite(usedAt) || usedAt <= 0)
-    throw Object.assign(new Error("模型使用时间无效。"), { status: 400 });
+    throw publicError("模型使用时间无效。",400);
 
   await ensureTable(db);
   // Requests sent just before a refresh can finish out of order. Rank the action,

@@ -1,3 +1,4 @@
+import { publicError, publicFailure } from "./public-error.mjs";
 import {
   MODELS,
   retiredModels,
@@ -59,7 +60,7 @@ async function session(request, env) {
 }
 async function rate(binding, key) {
   if (!(await binding.limit({ key })).success)
-    throw Object.assign(new Error("请求太频繁，请稍后再试。"), { status: 429 });
+    throw publicError("请求太频繁，请稍后再试。",429);
 }
 async function modelPreferences(db) {
   try { return { recent: await readRecentModels(db, EMAIL), asOf: Date.now() }; }
@@ -133,7 +134,7 @@ async function login(request, env, ip) {
 }
 function validMessages(messages) {
   if (!Array.isArray(messages) || !messages.length || messages.length > 40)
-    throw new Error("对话最多发送 40 条上下文。");
+    throw publicError("对话最多发送 40 条上下文。");
   let length = 0;
   const clean = messages.map((m) => {
     if (
@@ -141,7 +142,7 @@ function validMessages(messages) {
       typeof m.content !== "string" ||
       (m.role === "user" && m.content.length > 60000)
     )
-      throw new Error("消息格式不正确或过长");
+      throw publicError("消息格式不正确或过长");
     length += m.content.length;
     const out = { role: m.role, content: m.content };
     if (m.image) {
@@ -151,13 +152,13 @@ function validMessages(messages) {
         !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(m.image) ||
         m.image.length > 1500000
       )
-        throw new Error("图片格式或大小不符合要求");
+        throw publicError("图片格式或大小不符合要求");
       out.image = m.image;
     }
     return out;
   });
-  if (length > 1200000) throw new Error("对话内容过长，请开启新对话。");
-  if (clean.at(-1).role !== "user") throw new Error("缺少用户消息");
+  if (length > 1200000) throw publicError("对话内容过长，请开启新对话。");
+  if (clean.at(-1).role !== "user") throw publicError("缺少用户消息");
   return clean;
 }
 const modelMessages = (messages) =>
@@ -193,7 +194,7 @@ async function slideArtwork(env,id,cn,signal){
   }
   return new Response(result.body,{status:result.status,headers:{"Content-Type":"application/json","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
 }
-function params(model, messages, cn, stream, sources = [], effort, format, searchGuide, draft) {
+function params(model, messages, cn, stream, sources = [], effort, format, searchGuide, draft, continuation = false) {
   const p = {
     messages: [
       {
@@ -211,7 +212,7 @@ function params(model, messages, cn, stream, sources = [], effort, format, searc
   const lastPrompt = messages.at(-1).content.split("<uploaded_document",1)[0];
   p.messages[0].content += "\nWhen asked for complete source code, provide every required file in full, without ellipses or placeholder omissions. Use one fenced code block per file, with its language and filename=relative/path in the fence info. Keep explanations outside the code. For a requested standalone web page or Office document, follow the file format instructions above.";
   const brief = !format && /(?:只|仅|直接)(?:需|要|用|给(?:出)?|返回|回复|输出|回答)\s*(?:一个)?(?:数字|数值|一句话|结论)|\b(?:just|only) (?:the )?(?:number|answer)\b/i.test(lastPrompt);
-  const formatHint = format ? fileInstructions(format).slice(fileInstructions().length) :
+  const formatHint = continuation ? "\nThe preceding assistant message is the saved prefix of this interrupted answer. The app will append your output to it. Begin at the exact next character, even halfway through a CSS property, word, tag or line. Output only the missing suffix with the necessary whitespace. Keep the same language, sources and file format. Do not add a preamble, reopen an existing fence, or repeat the saved draft. Finish any open document and close its existing fence." : format ? fileInstructions(format).slice(fileInstructions().length) :
     brief ? "\nAnswer only the latest question in the concise format it requests. Do not repeat a previous file or add a document fence." : "";
   const supplement = formatHint +
     (sources.length ? searchContext(sources) : "");
@@ -237,9 +238,9 @@ function params(model, messages, cn, stream, sources = [], effort, format, searc
 
   return p;
 }
-function sseText(text, sources = [], warning, lookup) {
+function sseText(text, sources = [], warning, lookup, truncated = false) {
   return new Response(
-    `data: ${JSON.stringify({ response: text, sources, warning, ...(lookup ? {lookup} : {}) })}\n\ndata: [DONE]\n\n`,
+    `data: ${JSON.stringify({ response: text, sources, warning, ...(lookup ? {lookup} : {}), ...(truncated ? {truncated:true} : {}) })}\n\ndata: [DONE]\n\n`,
     {
       headers: {
         "Content-Type": "text/event-stream",
@@ -248,26 +249,6 @@ function sseText(text, sources = [], warning, lookup) {
     },
   );
 }
-function publicFailure(error) {
-  const message = String(error?.message || "");
-  if (/\b5028\b|model (?:is |has been )?(?:deprecated|retired)/i.test(message))
-    return {status:410,message:"这个模型已停止服务，请选择其他模型。"};
-  if (/credit|billing|payment|paid plan|\b402\b/i.test(message))
-    return {status:402,message:"余额不足或服务尚未开通，请检查服务商额度。"};
-  if (/context length|context window|too many tokens|maximum context|prompt is too long/i.test(message))
-    return {status:400,message:"本轮内容超出模型上下文，请缩短对话或切换长上下文模型。"};
-  if (/capacity|3040|busy|\b503\b/i.test(message))
-    return {status:503,message:"模型暂时繁忙，请稍后重试或切换模型。"};
-  if (/quota|neurons|daily limit|rate limit|10000/i.test(message))
-    return {status:429,message:"已达到服务商额度或请求频率上限，请稍后再试。"};
-  const status = Number(error?.status);
-  if (Number.isInteger(status) && status >= 400 && status <= 599)
-    return {status,message};
-  if (/^(?:需要 JSON|请求|消息|对话|图片|格式|生成|模型|内容|缺少|历史记录)/.test(message))
-    return {status:400,message};
-  return {status:502,message:"上游服务暂时不可用，请重试或切换模型。"};
-}
-
 async function selectModel(env,id,owner,signal){
   if(retiredModels.has(id))throw jobError("该内置模型已由 Cloudflare 停用，请刷新页面并选择其他模型。",410);
   const custom=typeof id==="string" && id.startsWith("custom:"),external=custom||parseRemoteModel(id);
@@ -300,7 +281,7 @@ function modelDecision(env,model,remote,settings,signal,deadline,onUsage){
         for await(const packet of sseEvents(response.body)){
           if(packet==="[DONE]")break;
           const part=JSON.parse(packet);
-          if(part.error || part.truncated)throw jobError(part.error||"模型审阅输出未完成。",502);
+          if(part.error || part.truncated)throw jobError("模型审阅输出未完成。",502);
           result+=part.response||"";
         }
         return result;
@@ -341,7 +322,7 @@ export const researchServices={
     try{return await renderSlides(env,content,indices,signal,id=>slideArtwork(env,id,cn,signal),spec=>slideFont(spec,signal,globalThis.caches?.default));}
     catch(err){
       signal.throwIfAborted();console.warn({event:"slide_capture_unavailable",type:err.name||"Error"});
-      throw Object.assign(Error("页面截图暂时不可用，已保留演示稿。"),{status:503});
+      throw publicError("页面截图暂时不可用，已保留演示稿。",503);
     }
   },
   async artDirection(env,input,owner,signal,deadline,onUsage){
@@ -397,10 +378,16 @@ async function startResearch(request,env,b,legacy=false){
     controller.enqueue(encoder.encode("data: [DONE]\n\n"));controller.close();
   },cancel(){closed=true;}}),{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
 }
+function isContinuation(body,messages) {
+  return body.continuation === true && messages.at(-3)?.role === "user" &&
+    messages.at(-2)?.role === "assistant" && messages.at(-1).content === "继续";
+}
 async function chat(request, env, ip, user) {
   await rate(env.RATE, ip);
   const b=await readJSON(request),messages=validMessages(b.messages);
-  const research=b.research===true,intent=searchIntent(messages.at(-1).content,messages.slice(0,-1));
+  const continuing=isContinuation(b,messages), searchTurns=continuing?messages.slice(0,-2):messages;
+  const last=searchTurns.at(-1), searchHistory=searchTurns.slice(0,-1);
+  const research=b.research===true,intent=searchIntent(last.content,searchHistory);
   if(research && !user)return json({error:"深度研究仅限登录用户使用。"},403);
   if(research && !intent.optOut)return startResearch(request,env,b,b.background!==true);
   const {model,remote}=await selectModel(env,b.model,user?EMAIL:null,request.signal);
@@ -411,7 +398,6 @@ async function chat(request, env, ip, user) {
     return json({ error: "当前模型不支持图片，请选择标有「识图」的模型。" }, 400);
   const cn=isCN(request);
   if(cn && !(await moderate(env,messages)))return sseText(REFUSAL);
-  const last=messages.at(-1);
   if(b.search!==true || intent.optOut)return modelAnswer(request,env,b,model,remote,messages,cn,[]);
   const {readable,writable} = new TransformStream();
   const writer = writable.getWriter(), encoder = new TextEncoder();
@@ -428,16 +414,16 @@ async function chat(request, env, ip, user) {
       // When a model has seen uploads, derive public terms from the redacted
       // user conversation only. Never forward a model's free-form query then.
       const result = await webSearch(env,last.content,cn,moderate,b.searchEngine,{
-        history:messages.slice(0,-1),image:!!last.image,origin:new URL(request.url).origin,
+        history:searchHistory,image:!!last.image,origin:new URL(request.url).origin,
         scope:env.AUTH_HASH && env.AUTH_HASH + ":" + EMAIL, signal,progress,budget,decisionKey:[model.id,b.effort||""],decide:modelDecision(env,model,remote,b,signal),
-        lookup:privateContext ? "" : terms, requested:!!terms
+        lookup:privateContext || continuing ? "" : terms, requested:!!terms
       });
       searched ||= result.searched;
       complete ||= !!result.complete;
       clarification=result.clarification || "";
       sources = normalizeSources([...sources,...result.sources],cn,last.content,maxSearchResults);
       if (cn && sources.length && !(await moderate(env,[{role:"user",content:JSON.stringify(sources)}]))) {
-        throw Object.assign(new Error(REFUSAL),{status:400});
+        throw publicError(REFUSAL,400);
       }
       if (result.searched) {
         const activity = {stage:"synthesis",count:sources.length};
@@ -457,14 +443,14 @@ async function chat(request, env, ip, user) {
         await streamSearchTurn({emit,signal,canLookup:() => !complete && budget.batches > 0 && sources.length < maxSearchResults,
           lookup:async terms => {
             const found = await gather(terms);
-            if (!found && !sources.length) throw Object.assign(new Error("这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。"),{status:422});
+            if (!found && !sources.length) throw publicError("这次搜索未找到可核实的来源。可以缩小问题范围或指定网站再试。",422);
             return found;
           },
           runModel:(lookupGuide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,lookupGuide,draft,allowLookup)});
       }
       await writer.write(encoder.encode("data: [DONE]\n\n"));
     } catch (e) {
-      if (!signal.aborted) { const failure=publicFailure(e); await emit({error:failure.message}).catch(()=>{}); }
+      if (!signal.aborted) { const failure=publicFailure(e); await emit({error:failure.message,...(e.interrupted===true?{interrupted:true}:{})}).catch(()=>{}); }
     } finally { await writer.close().catch(()=>{}); }
   };
   void pump();
@@ -481,7 +467,8 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   const citations = sourceCards(sources);
   if (model.paid && !remote) await dailyAllowance(env, "premium", 100);
   if (remote) await dailyAllowance(env, "byok", 500);
-  const input = params(model.id, messages, cn, !cn, sources, remote ? undefined : b.effort, b.format, guide, draft);
+  const continuation = isContinuation(b,messages);
+  const input = params(model.id, messages, cn, !cn, sources, remote ? undefined : b.effort, b.format, guide, draft, continuation);
   if (!remote && allowLookup) input.tools = lookupTools("compatible");
   if (cn) {
     const result = remote ? await runProvider(
@@ -489,10 +476,10 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
     ) : await env.AI.run(model.id, input, options);
     const answer = cleanAnswer(extractText(result));
     const lookup = allowLookup && (remote ? result.lookup : lookupFromMessage(result,"compatible"));
-    if (!answer && !lookup) throw new Error("模型暂时没有返回内容，请重试。");
+    if (!answer && !lookup) throw publicError("模型暂时没有返回内容，请重试。",502);
     if (answer && (forbidden(answer) || !(await moderate(env, [{role:"user",content:answer}]))))
       return sseText(REFUSAL);
-    return sseText(answer, citations, result?.warning, lookup);
+    return sseText(answer, citations, result?.warning, lookup, result?.truncated || result?.choices?.[0]?.finish_reason === "length");
   }
   const stream = remote ? await runProvider(
     model, remote.key, input.messages,
@@ -516,7 +503,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
             else controller.enqueue(value);
           } catch {
             controller.enqueue(
-              encoder.encode('data: {"error":"模型连接中断，请重试。"}\n\n'),
+              encoder.encode('data: {"error":"模型连接中断，请重试。","interrupted":true}\n\n'),
             );
             controller.close();
           }
@@ -533,7 +520,8 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
       },
     );
   }
-  return sseText(cleanAnswer(extractText(stream)), citations, undefined, allowLookup && lookupFromMessage(stream,"compatible"));
+  return sseText(cleanAnswer(extractText(stream)), citations, stream?.warning, allowLookup && lookupFromMessage(stream,"compatible"),
+    stream?.truncated || stream?.choices?.[0]?.finish_reason === "length");
 }
 async function generateImage(request, env, ip, user) {
   if (!user) return json({error:"请登录后使用图片生成。"},403);
@@ -544,7 +532,7 @@ async function generateImage(request, env, ip, user) {
     !b.prompt.trim() ||
     b.prompt.length > 2000
   )
-    throw new Error("图片描述请限制在 2,000 字以内。");
+    throw publicError("图片描述请限制在 2,000 字以内。");
   if (
     isCN(request) &&
     !(await moderate(env, [{ role: "user", content: b.prompt }]))
@@ -554,7 +542,7 @@ async function generateImage(request, env, ip, user) {
     prompt: b.prompt,
     steps: 4,
   });
-  if (!result.image) throw new Error("生成失败，请稍后重试。");
+  if (!result.image) throw publicError("生成失败，请稍后重试。",502);
   const data = "data:image/jpeg;base64," + result.image;
   // Check the actual generated pixels before returning them in the restricted region.
   if (

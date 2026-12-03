@@ -79,6 +79,29 @@ test("a stopped research turn does not open the next page; unread / failed pages
     read:async()=>({status:404,content:"unavailable"})
   });assert.equal(r.pages,0);assert(!r.sources[0].read);
 });
+test("strict research continues past a publisher HTTP error and reads the next source",async()=>{
+  const second="https://archive.example.org/observations";
+  const c=newInvestigation(),seen=[];
+  const services={strict:true,
+    lookup:async()=>({sources:[{url:seed,title:"Index",description:"Index excerpt"},{url:second,title:"Observations",description:"Record excerpt"}]}),
+    read:async(_,url)=>{seen.push(url);if(url===seed)throw Object.assign(Error("Publisher detail"),{status:403});
+      return {status:200,title:"Observations",finalUrl:url,content:"Verified observations from the published record."};},
+    decide:async(_,instruction,data)=>{
+      const input=JSON.parse(data);
+      if(input.passages)return {ids:[input.passages[0].id]};
+      if(!input.candidates)return {plan:["核对记录"],query:"Observations"};
+      return input.candidates.length?{action:"read",id:input.candidates[0].id}:{action:"finish"};
+    }};
+  for(let i=0;i<12 && c.phase!=="synthesis";i++)await advanceResearch({},[user("Compare records")],options(),c,services);
+  assert.equal(c.phase,"synthesis");assert.deepEqual(seen,[seed,second]);assert.equal(c.pages,1);
+  const [unavailable,verified]=researchFindings(c).sources;
+  assert.equal(unavailable.unavailable,true);assert.equal(unavailable.read,false);assert.equal(verified.read,true);
+  assert(!JSON.stringify(c).includes("Publisher detail"));
+
+  Object.assign(c,{phase:"act",inFlight:true,action:{action:"read",id:1}});
+  await assert.rejects(advanceResearch({},[user("Compare records")],options(),c,{...services,
+    decide:async()=>{throw Object.assign(Error("model unavailable"),{status:403});}}),/model unavailable/);
+});
 test("coverage can read an existing primary source and synthesis distinguishes snippets from inspected passages",async()=>{
   const cursor=newInvestigation();
   const primary={id:0,title:"Section B",url:seed+"/section-b"};

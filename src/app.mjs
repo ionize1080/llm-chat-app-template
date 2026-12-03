@@ -1,16 +1,16 @@
 import { filesIn, requestedFormat, visualFile, promoteInlineGraphic } from "./file-format.mjs";
-import { sseEvents } from "./providers.mjs";
+import { continuePrompt, interruptedAnswer, streamChatReply } from "./chat-continuation.mjs";
 import {inlineFigures,commitMessage} from "./inline-visual.mjs";
 import { artifactCard, createCanvas, download } from "./artifacts.mjs";
 import {missingSlideNotes,requestsNotesOnEverySlide,slides} from "./office.mjs";
 import { icon } from "./icons.mjs";
-import { confirmRemoval, initGenerationOptions } from "./controls.mjs";
+import { confirmRemoval, initGenerationOptions, syncWorkspaceInert } from "./controls.mjs";
 import { decorateCode, initCodeActions } from "./code-output.mjs";
 import { challenge } from "./challenge-ui.mjs";
 import { initModelHub } from "./model-ui.mjs";
 import DOMPurify from "dompurify";
 import { mathConversation, parseMathMarkdown, renderMathHTML } from "./math-markdown.mjs";
-import { MODELS, retiredModels, cleanAnswer, extractText } from "./shared.mjs";
+import { MODELS, retiredModels, cleanAnswer } from "./shared.mjs";
 import { initResearchClient } from "./research-client.mjs";
 import { activeResearch, researchId, resumableResearch } from "./research-config.mjs";
 import { researchView } from "./research-view.mjs";
@@ -49,7 +49,11 @@ function actionButton(label,symbol,action,withText=false) {
   return button;
 }
 function historyMessage(m){return m.researchJobId?{role:m.role,content:"",model:m.model,format:m.format,research:true,researchJobId:m.researchJobId}:m;}
-function copyForFork(m){const {researchJob,researchJobId,...snapshot}=m;return snapshot;}
+function copyForFork(message) {
+  if (!message.researchJob && !message.researchJobId) return message;
+  const {researchJob,researchJobId,...snapshot} = message;
+  return snapshot;
+}
 function editPrompt(index,body,actions) {
   if (busy || loadingFile) return;
   editing?.cancel();
@@ -155,9 +159,7 @@ function sidebar(open) {
   const mobile = matchMedia("(max-width:760px)").matches;
   document.body.classList.toggle("sidebar-open", open);
   $("#shade").hidden = !open;
-  drawer.inert = mobile && !open;
-  $("main").inert = open;
-  $(".skip-link").inert = open;
+  syncWorkspaceInert();
   menu.setAttribute("aria-expanded", String(open));
   if (open) {
     drawer.setAttribute("role", "dialog");
@@ -200,7 +202,7 @@ function setMode(next) {
   $("#welcome-description").textContent =
     mode === "image"
       ? "写下光线、色彩与场景，让灵感成为画面。"
-      : "一起探索问题、梳理灵感，把好奇变成下一步。";
+      : "输入问题，或上传文件一起讨论。";
   const cards = document.querySelectorAll("[data-prompt]");
   const prompts =
     mode === "image"
@@ -228,14 +230,11 @@ function setMode(next) {
             "温暖治愈 · 水彩插画",
             "留白与形状 · 平面设计",
           ]
-        : ["让灵感落到纸面上", "复杂的事，简单说", "从思路到实现"]
+        : ["拆成目标和步骤", "用例子解释原理", "检查并改进代码"]
     )[i];
   });
   $("#document-card").hidden = mode === "image";
-  $("#welcome .welcome-note").textContent =
-    mode === "image"
-      ? "登录后可以生成图片并下载。"
-      : "可以聊文字，也可以带上一张图片或一份文件。";
+  $("#welcome .welcome-note").hidden = mode !== "image" || !!user;
   enable();
 }
 function mayLeaveDraft() {
@@ -299,6 +298,7 @@ function render(streaming = false, completed = null, visibleLength) {
   const expandedResearch = new Set([...root.querySelectorAll(".research-progress[open]")].map(el=>el.dataset.message));
   while(root.children.length>messages.length)root.lastElementChild.remove();
   const visibleContent = mathConversation(messages);
+  const resumeIndex = !busy && mode === "chat" ? interruptedAnswer(messages) : -1;
   if (visibleLength!==undefined && visibleContent.length) visibleContent[visibleContent.length-1]=visibleContent.at(-1).slice(0,visibleLength);
   for (const [index, m] of messages.entries()) {
     const prior = root.children[index];
@@ -377,7 +377,7 @@ function render(streaming = false, completed = null, visibleLength) {
         {
           USE_PROFILES: {html:true},
           FORBID_TAGS: ["img", "iframe", "style", "form", "input", "button", "audio", "video", "source"],
-          FORBID_ATTR: ["style"],
+          FORBID_ATTR: ["style", "id", "name"],
         },
       );
       body.querySelectorAll("a").forEach((a) => {
@@ -458,7 +458,7 @@ function render(streaming = false, completed = null, visibleLength) {
     }
     if (m.truncated && !m.error) {
       const warning = document.createElement("p"); warning.className = "error-text";
-      warning.textContent = "已达到本次输出上限，可以继续追问。"; body.append(warning);
+      warning.textContent = "本次输出已到上限，草稿已保留。"; body.append(warning);
     }
     node.append(meta, body);
     if (m.role === "user") {
@@ -531,6 +531,11 @@ function render(streaming = false, completed = null, visibleLength) {
         download.innerHTML = icon("download") + "<span>下载图片</span>";
         actions.append(download);
       }
+      if (resumeIndex >= 0 && (index === resumeIndex || index === messages.length - 1)) {
+        const resume = actionButton("继续生成","send",() => generate(false,true),true);
+        resume.className = "resume-answer";
+        actions.prepend(resume);
+      }
       if (index === messages.length - 1 && !busy && (!m.researchJob || m.researchJob.status==="completed")) {
         const retry = document.createElement("button");
         retry.innerHTML = icon("refresh") + "<span>重新生成</span>";
@@ -585,7 +590,7 @@ function paintHistory() {
     empty.className = "history-empty";
     empty.textContent = user
       ? "还没有保存的对话，开始聊聊吧。"
-      : "给想法一个归处。登录后，在这里继续之前的对话。";
+      : "登录后可在这里查看和继续之前的对话。";
     root.append(empty);
     return;
   }
@@ -643,10 +648,10 @@ async function refreshHistory() {
     if (owner === user && auth === authEpoch && request === historyListEpoch) toast(e.message);
   }
 }
-async function save(model) {
+async function save(model, turns = messages) {
   if (!user || !messages.length) return;
   const conversation=id, epoch=authEpoch;
-  const record = {title:promptText(messages[0]).slice(0,36), messages, mode, model};
+  const record = {title:promptText(turns[0]).slice(0,36), messages:turns, mode, model};
   const snapshot = JSON.stringify(record);
   async function persist() {
     if (epoch!==authEpoch || !user) return;
@@ -674,6 +679,7 @@ async function save(model) {
 }
 function account() {
   updateSearchControl();
+  $("#welcome .welcome-note").hidden = mode !== "image" || !!user;
   $("#session-status").parentElement.dataset.connected = String(!!user);
   $("#session-status").textContent = user ? "账户已连接" : "临时对话";
   $("#account-label").replaceChildren();
@@ -735,20 +741,27 @@ async function launchResearch(response,selected,priorSubmission) {
   }catch(e){response.error=e.message || "未能确认后台任务，请重试。";}
   finally{busy=submittingResearch=false;enable();render();scrollEnd();researchClient.watch();await refreshHistory();}
 }
-async function generate(retry = false) {
+async function generate(retry = false, resume = false) {
   if (busy || loadingFile || verifying || waitingForModel()) return;
   if (mode === "image" && !user) { $("#login-dialog").showModal(); return; }
   historyRequestEpoch++;
   const text = input.value.trim();
-  if (!retry && !text && !attachment) return;
+  if (!retry && !resume && !text && !attachment) return;
   if (!user && mode==="chat" && guestExpires < Date.now()+1000) {
     try { await verifyGuest(); } catch(e) { showNotice(e.message); return; }
   }
   editing?.cancel();
-  const previousAnswer = retry && messages.at(-1)?.role === "assistant" ? messages.pop() : null;
+  const retryContinuation = retry && !messages.at(-1)?.content && messages.at(-2)?.role === "user" && continuePrompt(messages.at(-2).content);
+  const resumeIndex = mode === "chat" && (resume || retryContinuation || !retry && !attachment && continuePrompt(text)) ? interruptedAnswer(messages) : -1;
+  const partial = messages[resumeIndex];
+  if (resume && !partial) return;
+  const earlierTurns = partial ? messages.slice(0,resumeIndex) : null;
+  const previousAnswer = (retry || partial) && messages.at(-1)?.role === "assistant" ? messages.pop() : null;
   const priorFormat=previousAnswer?.primaryFormat || (previousAnswer?.research && previousAnswer.format==="md"?requestedFormat(promptText(messages.at(-1))):"") || previousAnswer?.format || "";
   showNotice();
-  if (!retry) {
+  if (partial && !resume && !retry) {
+    input.value = ""; input.style.height = "auto";
+  } else if (!partial && !retry) {
     let content = text || "请总结这份文件的内容。";
     const m = { role: "user", content, display: content };
     if (attachment) {
@@ -769,22 +782,24 @@ async function generate(retry = false) {
     renderAttachment();
   }
   const selected = models.find((m) => m.id === modelSelect.value) || models[0];
-  const research=mode==="chat" && !!user && (deepResearch || previousAnswer?.research===true && previousAnswer?.researchState?.taskKind!=="slides") && !searchIntent(promptText(messages.at(-1))).optOut;
-  const search=mode==="chat" && (useSearch || research);
+  const research=!partial && mode==="chat" && !!user && (deepResearch || previousAnswer?.research===true && previousAnswer?.researchState?.taskKind!=="slides") && !searchIntent(promptText(messages.at(-1))).optOut;
+  const search=partial ? !!partial.search : mode==="chat" && (useSearch || research);
   const response = {
     role: "assistant",
-    content: "",
+    content: partial?.content || "",
     startedAt:Date.now(),
     activity:"connecting",
     model: mode === "image" ? "FLUX.1 Schnell" : selected.name,
     search,...(research?{research:true}:{}),
-    ...(search ? {searched:false} : {}),
-    format: mode === "chat" ? requestedFormat(promptText(messages.at(-1)), $("#file-format").value || priorFormat, messages.at(-2)?.format) || (research?"md":"") : "",
+    ...(search ? {searched:!!partial?.searched} : {}),
+    ...(partial?.sources?.length ? {sources:partial.sources} : {}),
+    ...(partial?.summary ? {summary:partial.summary} : {}),
+    format: partial ? partial.format || requestedFormat(earlierTurns.at(-1)?.content) : mode === "chat" ? requestedFormat(promptText(messages.at(-1)), $("#file-format").value || priorFormat, messages.at(-2)?.format) || (research?"md":"") : "",
   };
   if(research)response.primaryFormat=response.format;
   messages.push(response);
   canvas.beginTurn(id + "/" + (messages.length-1) + "/");
-  if(research || (user && mode==="chat" && response.format==="pptx")){
+  if(!partial && (research || (user && mode==="chat" && response.format==="pptx"))){
     response.composeOnly=!research && (!search || searchIntent(promptText(messages.at(-2))).optOut);
     await launchResearch(response,selected,previousAnswer?.submission);return;
   }
@@ -793,7 +808,7 @@ async function generate(retry = false) {
   enable();
   render();
   scrollEnd();
-  let timeout, frame=0, nextPaint=0, paintedLength=0;
+  let timeout, frame=0, nextPaint=0, paintedLength=response.content.length;
   function paint(now){
     if(now<nextPaint){frame=requestAnimationFrame(paint);return;}
     const remaining=response.content.length-paintedLength;
@@ -821,77 +836,58 @@ async function generate(retry = false) {
       if (b.temporary && user)
         showNotice("这张图片较大，只在当前页面保留，请及时下载。");
     } else {
-      let context = messages
-        .slice(0, -1)
-        .filter((m) => !m.error && !m.picture && m.content)
+      const context = (earlierTurns || messages.slice(0,-1))
+        .filter((m) => !m.picture && m.content)
         .slice(-24);
       while (context.length > 1 && context[0].role !== "user") context.shift();
       if (context.some((m) => m.image) && !selected.vision)
         throw new Error("这段对话包含图片，请选择标有「视觉」的模型。");
       modelHub.remember(selected.id);
-      const r = await api("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({
-          model: selected.id,
-          search, research,
-          searchProgress: true,
-          conversationId: id,
-          searchEngine: $("#search-engine").value,
-          effort: $("#effort").value,
-          format: response.format,
-          messages: context.map((m) => ({
-            role: m.role,
-            content: m.content,
-            ...(m.image ? { image: m.image } : {}),
-          })),
-        }),
-        signal: controller.signal,
-      });
-      response.activity = "waiting";
-      render(true);
-      let ended = false;
-      for await (const data of sseEvents(r.body)) {
-        if (data === "[DONE]") {
-          ended = true;
-          break;
+      const request = async draft => {
+        const turns = context.map(({role,content,image}) => ({role,content,...(image ? {image} : {})}));
+        if (draft && response.sources?.length && turns.length) {
+          const urls = response.sources.flatMap((s,i) => publicURL(s.url) ? ["["+String(i+1)+"] "+s.url] : []);
+          turns.at(-1).content += "\n\n本次回答已有的参考链接：\n"+urls.join("\n");
         }
-        let obj;
-        try {
-          obj = JSON.parse(data);
-        } catch {
-          throw new Error("模型响应格式异常，回答未完成。");
-        }
-        if (obj.error || obj.errors?.length)
-          throw new Error(
-            obj.error?.message || obj.error || "模型生成中断，请重试。",
-          );
-        if (obj.activity) {
-          const {stage}=obj.activity;
-          if (Array.isArray(obj.activity.sources)) response.sources = obj.activity.sources;
-          if (stage==="search" || stage==="synthesis") response.searched=true;
-          if (stage !== "waiting" || response.activity === "connecting") response.activity=stage;
-        }
-        if (typeof obj.summary === "string") response.summary = ((response.summary || "") + obj.summary).slice(0,12000);
-        const delta = extractText(obj);
-        response.content += delta;
-        resetTimeout(150000);
-        if (Array.isArray(obj.sources)) response.sources = obj.sources;
-        if (obj.warning) showNotice(String(obj.warning));
-        if (obj.truncated) response.truncated=true;
-        if (obj.choices?.[0]?.finish_reason) {
-          ended = true;
-          if (obj.choices[0].finish_reason === "length") {
-            response.truncated = true;
-            showNotice("已达到模型本次输出上限，可以继续追问。");
+        if (draft) turns.push({role:"assistant",content:draft},{role:"user",content:"继续"});
+        const r = await api("/api/chat", {
+          method: "POST",
+          body: JSON.stringify({
+            model: selected.id,
+            search:search && !(draft && response.sources?.length), research, continuation:!!draft,
+            searchProgress: true,
+            conversationId: id,
+            searchEngine: $("#search-engine").value,
+            effort: $("#effort").value,
+            format: response.format,
+            messages: turns,
+          }),
+          signal: controller.signal,
+        });
+        response.activity = "waiting";
+        render(true);
+        return r;
+      };
+      await streamChatReply({request,response,signal:activeController.signal,
+        onReconnect:() => {
+          showNotice("连接中断，正在从已收到的正文继续…");
+          return save(selected.id,[...messages.slice(0,-1),{...response,error:"连接中断，草稿已保留。"}]);
+        },
+        onEvent:obj => {
+          if (obj.activity) {
+            const {stage}=obj.activity;
+            if (Array.isArray(obj.activity.sources)) response.sources = obj.activity.sources;
+            if (stage==="search" || stage==="synthesis") response.searched=true;
+            if (stage !== "waiting" || response.activity === "connecting") response.activity=stage;
           }
+          if (typeof obj.summary === "string") response.summary = ((response.summary || "") + obj.summary).slice(0,12000);
+          resetTimeout(16*60000);
+          if (obj.sources?.length) response.sources = obj.sources;
+          if (obj.warning) showNotice(String(obj.warning));
+          schedulePaint();
         }
-        if (ended) break;
-        if (obj.activity || obj.summary || delta || obj.sources) schedulePaint();
-      }
-      response.content = cleanAnswer(response.content);
-      if (!response.content)
-        throw new Error("模型没有返回有效内容，请重试或切换模型。");
-      if (!ended) response.error = "连接提前结束，回答可能不完整。";
+      });
+      if (!response.truncated) showNotice();
     }
   } catch (e) {
     if (controller.signal.aborted) {
@@ -911,7 +907,7 @@ async function generate(retry = false) {
     busy = false;
     controller = null;
     enable();
-    response.content = cleanAnswer(response.content);
+    response.content = cleanAnswer(response.content, !!(response.error || response.truncated));
     render(false,response);
     if (atEnd) scrollEnd(); else scroll.scrollTop=anchor;
     delete response.activity;
@@ -1072,7 +1068,7 @@ $("#refresh-history").onclick = refreshHistory;
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "k") {
     e.preventDefault();
-    if (!document.querySelector("dialog[open]")) void startConversation();
+    if (!document.querySelector("dialog[open],#canvas-panel[aria-modal=true]")) void startConversation();
   }
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) sidebar(false);
 });

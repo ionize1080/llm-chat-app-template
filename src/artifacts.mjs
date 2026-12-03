@@ -1,4 +1,5 @@
 import { visualFile } from "./file-format.mjs";
+import { syncWorkspaceInert } from "./controls.mjs";
 import { documentFile,forgetWord } from "./office.mjs";
 import { workbook } from "./workbook.mjs";
 import { officeView } from "./office-view.mjs";
@@ -24,8 +25,8 @@ export function artifactCard(file,notify,open) {
   const card = el("section");
   card.className = "artifact-card";
   const description = el("div");
-  description.append(el("small",file.format.toUpperCase()),el("strong",file.title));
-  card.append(description,button("预览",open));
+  description.append(el("small",[file.format.toUpperCase(),file.draft && file.stopped ? "未完成" : ""].filter(Boolean).join(" · ")),el("strong",file.title));
+  card.append(description,button(file.draft && visualFile(file.format) ? "查看草稿" : "预览",open));
   if (visualFile(file.format) && !file.draft) card.append(button("复制代码",() =>
     navigator.clipboard.writeText(file.content).then(()=>notify("代码已复制"),()=>notify("复制失败，请手动选择代码。"))));
   if (!file.draft) {
@@ -54,7 +55,7 @@ export function createCanvas(notify) {
   let active = null, latest, painted, timer, handshakeTimer, pendingFrame, stopOffice;
   let mode = "preview", interacted = false, openedAutomatically=false;
   const splitter=panel.querySelector(".canvas-resizer"),desktop=matchMedia("(min-width:980px)");
-  let preferredWidth=0,drag;
+  let preferredWidth=0,drag,opener;
   try{preferredWidth=Number(localStorage.getItem("veaix-canvas-width"))||0;}catch{}
   function sizeCanvas(desired=preferredWidth){
     if(!desktop.matches || panel.hidden || panel.classList.contains("expanded"))return;
@@ -92,11 +93,25 @@ export function createCanvas(notify) {
     const next={ArrowLeft:width+step,ArrowRight:width-step,Home:350,End:Number(splitter.getAttribute("aria-valuemax"))}[e.key];
     if(next!==undefined){e.preventDefault();rememberWidth(sizeCanvas(next));}
   };
-  window.addEventListener("resize",()=>{if(!desktop.matches)finishDrag(false);sizeCanvas();});
+  function syncOverlay() {
+    const modal = !panel.hidden && (!desktop.matches || panel.classList.contains("expanded"));
+    if (modal === panel.hasAttribute("aria-modal")) return;
+    if (modal) {
+      panel.setAttribute("role","dialog");
+      panel.setAttribute("aria-modal","true");
+    } else {
+      panel.removeAttribute("role");
+      panel.removeAttribute("aria-modal");
+    }
+    syncWorkspaceInert();
+    if (modal && !panel.contains(document.activeElement) && !document.querySelector("dialog[open]")) closeButton.focus();
+  }
+  window.addEventListener("resize",()=>{if(!desktop.matches)finishDrag(false);sizeCanvas();syncOverlay();});
   function enlarge(value) {
     finishDrag(false);panel.classList.toggle("expanded",value);sizeCanvas();
     expand.setAttribute("aria-pressed",String(value));
     expand.title = value ? "还原画布" : "放大画布"; expand.setAttribute("aria-label",expand.title);
+    syncOverlay();
   }
   function discardFrame() {
     clearTimeout(handshakeTimer);
@@ -107,17 +122,24 @@ export function createCanvas(notify) {
     discardFrame();
     stopOffice?.(); stopOffice=null; forgetPdf();forgetWord();
     active = latest = painted = null; openedAutomatically=false;
-    enlarge(false);
     panel.hidden = true;
+    enlarge(false);
     view.replaceChildren();
     document.body.classList.remove("canvas-open");
-    if (restore) document.querySelector("#input").focus();
+    if (restore) (opener?.isConnected ? opener : document.querySelector("#input")).focus();
+    opener = null;
   }
   closeButton.onclick = () => { interacted = true; close(true); };
   expand.onclick = () => enlarge(!panel.classList.contains("expanded"));
   save.onclick = () => latest && download(latest,notify);
   copy.onclick = () => latest && navigator.clipboard.writeText(latest.content).then(()=>notify("代码已复制"),()=>notify("复制失败，请手动选择代码。"));
   document.addEventListener("keydown", event => {
+    if (event.key === "Tab" && panel.hasAttribute("aria-modal") && !document.querySelector("dialog[open]")) {
+      const controls = [...panel.querySelectorAll("button:enabled,a[href],select:enabled,input:enabled,iframe,[tabindex='0']")].filter(el=>el.getClientRects().length);
+      const start = controls[0], end = controls.at(-1);
+      if (event.shiftKey && document.activeElement === start) { event.preventDefault(); end?.focus(); }
+      else if (!event.shiftKey && document.activeElement === end) { event.preventDefault(); start?.focus(); }
+    }
     if (event.key === "Escape" && !event.defaultPrevented && active &&
         !document.querySelector("dialog[open], #generation-options[aria-expanded=true], #model-trigger[aria-expanded=true]")) {
       if (panel.classList.contains("expanded")) enlarge(false);
@@ -174,7 +196,7 @@ export function createCanvas(notify) {
       clearTimeout(timer); timer = null; painted = null; mode = "preview"; view.replaceChildren(); view.scrollTop = 0;
     }
     latest = file; active = key;
-    panel.hidden = false; document.body.classList.add("canvas-open");sizeCanvas();
+    panel.hidden = false; document.body.classList.add("canvas-open");sizeCanvas();syncOverlay();
     title.textContent = file.title;
     state.textContent = file.draft ? (file.stopped ? "未完成" : "正在生成…") : (file.format === "answer" ? "代码" : file.format.toUpperCase());
     save.hidden = file.format === "answer"; save.disabled = !!file.draft;
@@ -184,7 +206,10 @@ export function createCanvas(notify) {
     else if (!timer) timer = setTimeout(paint,300);
   }
   return {
-    show(key,file) { interacted = true; openedAutomatically=false; show(key,file); },
+    show(key,file) {
+      if (!panel.contains(document.activeElement)) opener=document.activeElement;
+      interacted = true; openedAutomatically=false; show(key,file);
+    },
     beginTurn(keyPrefix) {
       if (openedAutomatically || active?.startsWith(keyPrefix)) close();
       interacted = false;

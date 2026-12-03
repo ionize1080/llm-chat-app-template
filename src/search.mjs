@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 import { forbidden } from "./moderation.mjs";
 import { cleanAnswer, extractText, MODELS, REFUSAL } from "./shared.mjs";
 import {contextualQuery,liveTopic} from "./live-topics.mjs";
@@ -174,10 +175,7 @@ export async function dailyAllowance(env, kind, limit) {
     .bind(key, limit)
     .first();
   if (!row)
-    throw Object.assign(
-      new Error("今日高级功能调用次数已达上限，北京时间 08:00 重置。"),
-      { status: 429 },
-    );
+    throw publicError("今日高级功能调用次数已达上限，北京时间 08:00 重置。",429);
 }
 export function searchIntent(text,history=[]) {
   const prompt = publicPrompt(text), question = prompt.slice(0,1200);
@@ -244,7 +242,7 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
     }
   }
   let query = question.slice(0,300), alternate = "", degraded = false;
-  if(topic){
+  if(topic && !topic.research){
     const label=topic.kind==="finance" && topic.nav?" official fund NAV net asset value":"";
     let dateHint="";
     if(!topic.general){
@@ -283,7 +281,7 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
     budget.batches--;
     if (cn && query !== question && (forbidden(query) || !checkQuery ||
         !(await checkQuery(env, [{role:"user",content:query}])))) {
-      throw Object.assign(new Error(REFUSAL), {status:400});
+      throw publicError(REFUSAL,400);
     }
     queries.push(query);
     await progress({stage:"search",round:round+1});
@@ -320,7 +318,7 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
         if (e.status === 429) { if (selected.length) break; throw e; }
         if (!options.deep && !single && round === 0) { query = alternate || query; continue; }
         if (successful) break;
-        throw Object.assign(new Error("联网搜索暂不可用，请稍后重试。"), {status:503});
+        throw publicError("联网搜索暂不可用，请稍后重试。",503);
       }
     }
     successful++;

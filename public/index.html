@@ -21,7 +21,7 @@
     <nav class="workspace-nav" aria-label="创作工具"><button class="nav active" data-mode="chat"><span></span>自由对话</button><button class="nav" data-mode="image"><span></span>图片创作</button></nav>
     <div class="history-heading"><span>最近的对话</span><button id="refresh-history" class="icon-btn" title="刷新历史记录" aria-label="刷新历史记录"></button></div>
     <label class="history-search"><span data-icon="search"></span><input id="history-search" type="search" placeholder="搜索对话" aria-label="搜索历史对话" /></label>
-    <div id="history" role="region" aria-label="最近的对话" tabindex="0"><div class="history-empty">给想法一个归处。<br />登录后，在这里继续之前的对话。</div></div>
+    <div id="history" role="region" aria-label="最近的对话" tabindex="0"><div class="history-empty">登录后可在这里查看和继续之前的对话。</div></div>
     <div class="sidebar-bottom">
       <button id="account" class="account" title="账户与设置" aria-haspopup="dialog"><span class="avatar"></span><span id="account-label">账户与设置</span><span data-icon="sliders"></span></button>
     </div>
@@ -29,9 +29,9 @@
   <main>
     <header><div class="header-left"><button id="menu" class="icon-btn mobile" aria-label="打开侧边栏"></button><span id="workspace-label">自由对话</span></div><div class="header-actions"><span class="workspace-status"><span class="status-dot"></span><span id="session-status">临时对话</span></span><button id="export" class="text-btn" title="导出当前对话"></button><button id="theme" class="icon-btn" aria-label="切换深浅主题" title="切换深浅主题"></button></div></header>
     <section id="scroll-area" aria-label="对话内容">
-      <div id="welcome" class="welcome"><img class="welcome-mark" src="/logo-symbol-192.webp" width="44" height="44" alt="" /><h1>想法，<span>从这里开始。</span></h1><p id="welcome-description">一起探索问题、梳理灵感，把好奇变成下一步。</p>
-        <div class="suggestions"><button data-prompt="请帮我把下面的想法整理成清晰、可执行的计划："><span></span><strong>梳理一个想法</strong><small>让灵感落到纸面上</small></button><button data-prompt="请用通俗的语言解释下面这个概念，并给出生活中的例子："><span></span><strong>学懂一个概念</strong><small>复杂的事，简单说</small></button><button data-prompt="请帮我检查下面的代码，解释问题并给出改进建议："><span></span><strong>一起写点代码</strong><small>从思路到实现</small></button><button id="document-card"><span></span><strong>读懂一份文件</strong><small>上传、提问、提炼重点</small></button></div>
-        <div class="welcome-note">可以聊文字，也可以带上一张图片或一份文件。</div>
+      <div id="welcome" class="welcome"><img class="welcome-mark" src="/logo-symbol-192.webp" width="44" height="44" alt="" /><h1>想法，<span>从这里开始。</span></h1><p id="welcome-description">输入问题，或上传文件一起讨论。</p>
+        <div class="suggestions"><button data-prompt="请帮我把下面的想法整理成清晰、可执行的计划："><span></span><strong>梳理一个想法</strong><small>拆成目标和步骤</small></button><button data-prompt="请用通俗的语言解释下面这个概念，并给出生活中的例子："><span></span><strong>学懂一个概念</strong><small>用例子解释原理</small></button><button data-prompt="请帮我检查下面的代码，解释问题并给出改进建议："><span></span><strong>一起写点代码</strong><small>检查并改进代码</small></button><button id="document-card"><span></span><strong>读懂一份文件</strong><small>上传、提问、提炼重点</small></button></div>
+        <div class="welcome-note" hidden>登录后可以生成图片并下载。</div>
       </div>
       <div id="messages" aria-live="polite" aria-relevant="additions"></div>
     </section>
@@ -47,7 +47,7 @@
               <div class="picker-footer"><p class="picker-note">价格为每百万 token 的美元参考价。</p><button id="model-login" class="text-btn" hidden>登录解锁</button><button id="model-keys" class="text-btn"><span data-icon="key"></span>管理密钥</button></div>
             </div>
           </div><span id="image-model" hidden>FLUX.1 Schnell</span><button id="web-search" class="search-toggle" aria-pressed="false" aria-label="联网搜索" aria-describedby="search-cost"><span class="search-symbol"><span data-icon="globe"></span><span class="search-state" data-icon="check"></span></span><span>联网</span></button>
-          <button type="button" id="generation-options" class="options-toggle" popovertarget="generation-panel" aria-expanded="false" aria-controls="generation-panel" title="对话选项"><span data-icon="sliders"></span><span>选项</span><span data-icon="chevron"></span></button>
+          <button type="button" id="generation-options" class="options-toggle" aria-label="对话选项" popovertarget="generation-panel" aria-expanded="false" aria-controls="generation-panel" title="对话选项"><span data-icon="sliders"></span><span>选项</span><span data-icon="chevron"></span></button>
           <div id="generation-panel" class="generation-panel" popover="auto" role="group" aria-label="对话选项">
             <label><span class="setting-label"><span data-icon="globe"></span>研究模式</span><span class="select-wrap"><select id="research-mode" aria-describedby="search-cost"><option value="">标准对话</option><option value="deep">深度研究 · Deep Research</option></select></span></label>
             <label><span class="setting-label"><span data-icon="file"></span>输出格式</span><span class="select-wrap"><select id="file-format"><option value="">自动识别</option><option value="pptx">PowerPoint (.pptx)</option><option value="docx">Word (.docx)</option><option value="pdf">PDF 文档 (.pdf)</option><option value="xlsx">Excel 工作簿 (.xlsx)</option><option value="md">Markdown (.md)</option><option value="html">网页 (.html)</option><option value="svg">SVG 图形 (.svg)</option></select></span></label>

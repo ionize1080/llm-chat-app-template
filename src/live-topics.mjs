@@ -86,6 +86,9 @@ export function liveTopic(value) {
     return {kind:"fx",pair:rates,symbol:rates.join("")+"=X",name:rates.join("/"),unit:rates[1]+" per "+rates[0],general:past.test(text),site:domains.fx};
   }
   const assets=instruments.filter(([re])=>re.test(text));
+  const investmentStudy = /美股|股票|基金|持仓|\b(?:ETF[s]?|equities|stocks?|funds?|QQQ|VOO|SPY)\b/i.test(text) &&
+    /研究|分析|比较|对比|\b(?:research|analy[sz]e|analysis|compare|comparison)\b/i.test(text);
+  if (investmentStudy) return {kind:"finance",general:true,research:true};
   const finance=financeWords.test(text) || (assets.length && timing.test(text));
   if (finance) {
     let [,symbol,name,unit] = assets[0] || [];

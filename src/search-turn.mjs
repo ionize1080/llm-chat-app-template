@@ -1,3 +1,4 @@
+import { publicError } from "./public-error.mjs";
 import { sseEvents } from "./providers.mjs";
 import { extractText, cleanAnswer } from "./shared.mjs";
 import { lookupStreamReader } from "./search-tool.mjs";
@@ -55,7 +56,7 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
       const data = JSON.parse(packet);
       if (data.error || data.errors?.length) { await emit(data); return; }
       if (data.sources?.length) await emit({sources:data.sources});
-      if (data.warning) await emit({warning:data.warning,truncated:data.truncated});
+      if (data.warning || data.truncated) await emit({warning:data.warning,truncated:data.truncated});
       if (["waiting","model","thinking"].includes(data.activity?.stage)) await emit({activity:{stage:data.activity.stage}});
       if (typeof data.summary === "string" && data.summary) await emit({summary:data.summary});
       pending += extractText(data);
@@ -85,7 +86,7 @@ export async function streamSearchTurn({runModel, lookup, canLookup, emit, signa
     }
     if (!collecting) {
       await write(pending,true);
-      if (!ended) throw Object.assign(new Error("模型连接提前结束，回答可能不完整。"),{status:502});
+      if (!ended) throw Object.assign(publicError("模型连接提前结束，回答可能不完整。",502),{interrupted:true});
       return;
     }
     if (!allowed) throw new Error("模型未能完成回答，请重试。");

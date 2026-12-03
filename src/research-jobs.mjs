@@ -1,6 +1,7 @@
+import { publicError as jobError } from "./public-error.mjs";
 import {activeResearch,defaultResearchMinutes,researchId,resumableResearch,validResearchMinutes} from "./research-config.mjs";
 import {researchState} from "./research-state.mjs";
-export const jobError=(message,status=400)=>Object.assign(new Error(message),{status});
+export { jobError };
 const fields="id,conversation_id,status,executor,generation,step_no,minutes,spent,started,deadline,updated,progress,sources,answer,summary,error";
 const availableExecutor="CASE WHEN EXISTS(SELECT 1 FROM research_harness WHERE name='oracle-status' AND seen>?) THEN 'oracle-status' ELSE 'cloudflare' END";
 export const workflowId=(id,generation)=>id+"-"+generation;
@@ -27,9 +28,10 @@ export async function setJobMinutes(db,owner,minutes){
   return minutes;
 }
 export function jobMessage(row){
+  const error = /^https?:\/\//i.test(row.error) ? "上次读取的来源暂不可用。继续研究后将尝试其他来源。" : row.error;
   return {role:"assistant",research:true,search:JSON.parse(row.progress).taskKind!=="slides",searched:JSON.parse(row.progress).searches>0,researchJobId:row.id,
     researchJob:{status:row.status,executor:row.executor,generation:row.generation,minutes:row.minutes,spent:row.spent,started:row.started,deadline:row.deadline,updated:row.updated},
-    researchState:JSON.parse(row.progress),sources:JSON.parse(row.sources),content:row.answer,summary:row.summary,error:row.error};
+    researchState:JSON.parse(row.progress),sources:JSON.parse(row.sources),content:row.answer,summary:row.summary,error};
 }
 export async function getJob(db,owner,id){
   if(!researchId(id))throw jobError("研究任务不存在。",404);

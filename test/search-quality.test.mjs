@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { webSearch, normalizeSources } from "../src/search.mjs";
+import { webSearch, normalizeSources, searchIntent } from "../src/search.mjs";
 
 const question = "解读一下 Claude 证明黎曼猜想这件事";
 const paper = { title: "A formal proof", url: "https://research.example.org/proof", description: "A Riemann hypothesis announcement with Claude." };
@@ -28,6 +28,14 @@ function environment(search, review, allowance = () => true, plan = {search:true
 test("the model can answer directly without reserving or calling a search provider",async()=>{
   const env=environment(assert.fail,assert.fail,assert.fail,{search:false});
   assert.deepEqual(await webSearch(env,"润色这段话",false),{searched:false,sources:[]});
+});
+test("investment research gathers evidence before writing even when requested as a web page",async()=>{
+  const brief="做一个美股研究html，主要是QQQ和VOO，多用矢量图绘制";
+  assert.equal(searchIntent(brief).fresh,true);
+  assert.equal(searchIntent("使用模拟数据制作基金研究样稿").fresh,false);
+  const env=environment(async()=>Response.json({items:[paper]}),()=>({ids:[0]}),()=>true,{search:false});
+  assert.equal((await webSearch(env,brief,false)).searched,true);
+  assert.equal((await webSearch(env,"不要联网。"+brief,false)).searched,false);
 });
 
 test("explicit retrieval inside a document-writing request takes precedence and an opt-out makes no call",async()=>{
