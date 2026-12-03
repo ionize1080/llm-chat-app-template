@@ -5,6 +5,7 @@ import {
   REFUSAL,
   extractText,
   cleanAnswer,
+  glmFlashOutput,
   isCN,
   readJSON,
 } from "./shared.mjs";
@@ -298,7 +299,7 @@ function modelDecision(env,model,remote,settings,signal,deadline,onUsage){
         return extractText(result);
       }
     }
-    const parse=value=>JSON.parse(cleanAnswer(value).trim().replace(/^```(?:json)?\s*|\s*```$/gi,""));
+    const parse=value=>JSON.parse(cleanAnswer(value,false,glmFlashOutput(model.id)).trim().replace(/^```(?:json)?\s*|\s*```$/gi,""));
     let result;
     try{result=await invoke();}catch(err){
       if(!remote || signal?.aborted || ![502,503].includes(err.status))throw err;
@@ -456,7 +457,7 @@ async function chat(request, env, ip, user) {
           },
           runModel:(lookupGuide,draft,allowLookup) => modelAnswer({signal},env,b,model,remote,messages,cn,sources,
             currentCoverage==="limited" ? lookupGuide+" The search did not establish the present status. Give dated findings with citations, explicitly qualify the remaining gap and avoid a categorical current conclusion." :
-            currentCoverage==="dated" ? lookupGuide+" Open with the newest evidenced finding, its date, and citations to the original announcement or independent verification. Then explain the foundations requested by the user." : lookupGuide,draft,allowLookup)});
+            currentCoverage==="dated" ? lookupGuide+" Open with the newest evidenced finding, its date, and citations to the original announcement or independent verification. Attribute any disagreement to the source that actually raises it. Then explain the foundations requested by the user." : lookupGuide,draft,allowLookup)});
         if(currentCoverage==="limited") await emit({currentCoverage:"limited"});
       }
       await writer.write(encoder.encode("data: [DONE]\n\n"));
@@ -485,7 +486,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
     const result = remote ? await runProvider(
       model, remote.key, input.messages, {stream:false, signal:request.signal, effort:b.effort, affinity, allowLookup,researchDeadline,onUsage}
     ) : await env.AI.run(model.id, input, options);
-    const answer = cleanAnswer(extractText(result));
+    const answer = cleanAnswer(extractText(result),false,glmFlashOutput(model.id));
     const lookup = allowLookup && (remote ? result.lookup : lookupFromMessage(result,"compatible"));
     if (!answer && !lookup) throw publicError("模型暂时没有返回内容，请重试。",502);
     if (answer && (forbidden(answer) || !(await moderate(env, [{role:"user",content:answer}]))))
@@ -498,7 +499,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
   ) : await env.AI.run(model.id, input, options);
   const body = stream instanceof Response ? stream.body : stream;
   if (body instanceof ReadableStream) {
-    const reader = (remote ? body : workersStream(body,request.signal,allowLookup)).getReader();
+    const reader = (remote ? body : workersStream(body,request.signal,allowLookup,glmFlashOutput(model.id))).getReader();
     const encoder = new TextEncoder();
     return new Response(
       new ReadableStream({
@@ -531,7 +532,7 @@ async function modelAnswer(request, env, b, model, remote, messages, cn, sources
       },
     );
   }
-  return sseText(cleanAnswer(extractText(stream)), citations, stream?.warning, allowLookup && lookupFromMessage(stream,"compatible"),
+  return sseText(cleanAnswer(extractText(stream),false,glmFlashOutput(model.id)), citations, stream?.warning, allowLookup && lookupFromMessage(stream,"compatible"),
     stream?.truncated || stream?.choices?.[0]?.finish_reason === "length");
 }
 async function generateImage(request, env, ip, user) {

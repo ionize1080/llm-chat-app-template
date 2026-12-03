@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/worker.mjs";
-import { isCN, readJSON, cleanAnswer } from "../src/shared.mjs";
+import { isCN, readJSON, cleanAnswer, answerStream } from "../src/shared.mjs";
 import { forbidden } from "../src/moderation.mjs";
 import { normalizeSources, publicURL, webSearch } from "../src/search.mjs";
 const req = (path, body, cf = { country: "CN" }) => {
@@ -154,6 +154,18 @@ test("reasoning and final wrappers are removed", () =>
     cleanAnswer("<think>internal</think><final>Hello</final>"),
     "Hello",
   ));
+
+test("GLM Flash recovers a missing initial reasoning tag in a complete response and across packets",()=>{
+  const raw="Internal preamble.</think>Public answer";
+  assert.equal(cleanAnswer(raw,false,true),"Public answer");
+  const filter=answerStream(true);
+  assert.equal(filter("Internal preamble."),"");
+  assert.equal(filter("</thin"),"");
+  assert.equal(filter("k>Public "),"Public ");assert.equal(filter("answer"),"answer");
+  const plain=answerStream(true);
+  assert.equal(plain("短答案")+plain("",true),"短答案");
+  for(const text of ["`</think>` is a literal tag.","```html\n</think>\n```"])assert.equal(cleanAnswer(text,false,true),text);
+});
 
 const signedRequest = (body, country = "US") => {
   const r = req("/api/chat", body, { country });

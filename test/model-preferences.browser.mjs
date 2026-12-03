@@ -557,7 +557,7 @@ test("web permission stays quiet, citations expand, per-file copy and ZIP preser
   await page.locator("#search-engine").selectOption("browser");assert.match(await page.locator("#search-cost").innerText(),/浏览器.*时长/);
   await page.keyboard.press("Escape");
   const blocks=["```python filename=src/main.py","print('你好')","```","","```json filename=config.json",'{ "enabled": true }',"```"].join("\n");
-  const sources=[{title:"示例报道",url:"https://example.org/news/1",engine:"browser",publishedDate:"2026-11-20",read:true}];
+  const sources=[{title:"示例报道",url:"https://example.org/news/1",engine:"browser",publishedDate:"2026-11-20",read:true,currentFinding:true}];
   await page.route("**/api/chat",route=>{
     const payload=route.request().postDataJSON();assert(payload.search && payload.searchProgress);assert.equal(payload.searchEngine,"browser");assert.equal(payload.messages.at(-1).content,"新加坡最近新闻");
     const events=[{activity:{stage:"search",round:1}},{activity:{stage:"synthesis",count:1,sources}},{response:blocks,sources}];
@@ -578,7 +578,8 @@ test("web permission stays quiet, citations expand, per-file copy and ZIP preser
     const zip=await window.JSZip.loadAsync(data,{base64:true});
     return Promise.all(["src/main.py","config.json"].map(name=>zip.file(name).async("string")));
   },encoded),["print('你好')\n",'{ "enabled": true }\n']);
-  await page.locator(".sources summary").click();await page.getByRole("link",{name:/示例报道/}).waitFor();
+  assert.equal(await page.locator(".current-evidence a").getAttribute("href"),sources[0].url);
+  await page.locator(".sources summary").click();await page.locator(".sources").getByRole("link",{name:/示例报道/}).waitFor();
   assert.match(await page.locator(".sources").innerText(),/发布 2026-11-20.*已读正文.*Bing/);
   await capture(page,"code-and-sources");
   await page.getByRole("button",{name:"在画布中查看"}).click();

@@ -56,18 +56,29 @@ export function extractText(x) {
   if (typeof value === "string") return value;
   return Array.isArray(value) ? value.filter(p=>p?.type === "text" || p?.type === "output_text").map(p=>typeof p.text === "string" ? p.text : "").join("") : "";
 }
-export function cleanAnswer(s, keepTrailing = false) {
+// Some GLM Flash responses omit the opening tag before a short first-line
+// preamble. Scope this recovery to that model and preserve quoted code.
+const glmPrefix=/^[^\r\n`<>]{0,160}<\/think>/i;
+export const glmFlashOutput=model=>model==="@cf/zai-org/glm-4.7-flash";
+export function cleanAnswer(s, keepTrailing = false, glmFlash = false) {
+  if(glmFlash)s=s.replace(glmPrefix,"");
   let answer = s.replace(/^(?:\s*<think>[\s\S]*?(?:<\/think>|$))+/i,"").trimStart();
   if (/^<final>/i.test(answer)) answer = answer.slice(7).replace(/<\/final>\s*$/i,"").trimStart();
   return keepTrailing ? answer : answer.trimEnd();
 }
 // Some text-only gateways wrap a private preamble in the answer field. Filter
 // it before forwarding SSE, even when the delimiters cross packet boundaries.
-export function answerStream() {
+export function answerStream(glmFlash=false) {
   let pending = "", thinking = false, body = false;
   return (delta, end = false) => {
     if (body) return delta;
     pending += delta;
+    if(glmFlash){
+      const prefix=glmPrefix.exec(pending);
+      if(prefix)pending=pending.slice(prefix[0].length);
+      else if(!end && /^[^\r\n`<>]{0,160}(?:<[^<>\s]{0,6})?$/u.test(pending) && !/^[\s]*[#{[*>]/.test(pending))return "";
+      glmFlash=false;
+    }
     for (;;) {
       if (thinking) {
         const close = pending.toLowerCase().indexOf("</think>");

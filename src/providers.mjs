@@ -358,10 +358,10 @@ function logPromptUsage(data,scope,type) {
 }
 const streamIdleMs = 15 * 60000;
 const conversationLimitMs = 60 * 60000;
-function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
+function normalizedStream(body, type, scope, lookupEnabled, summaryType, glmFlash=false) {
   let upstreamReader, heartbeat, finished = false, anyText = false, terminal = false, limited = false, lastProgress = 0;
   let stage = "waiting";
-  const readSummary = summaryReader(summaryType), filterAnswer = answerStream();
+  const readSummary = summaryReader(summaryType), filterAnswer = answerStream(glmFlash);
   const readLookup = lookupEnabled ? lookupStreamReader(type) : null;
   let requested = false;
   const deadline = scope.deadline ?? Date.now() + conversationLimitMs;
@@ -435,6 +435,8 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
           }
           const lookup = readLookup?.(data);
           if (lookup) {
+            const beforeLookup=filterAnswer("",true);
+            if(beforeLookup){anyText=true;controller.enqueue(packet({response:beforeLookup}));}
             requested = terminal = true;
             clearInterval(heartbeat);
             controller.enqueue(packet({lookup})); return;
@@ -459,8 +461,8 @@ function normalizedStream(body, type, scope, lookupEnabled, summaryType) {
     async cancel() { finished = true; scope.cancel(); cleanup(); await upstreamReader?.cancel().catch(() => {}); await iterator.return().catch(() => {}); },
   });
 }
-export function workersStream(body, signal, allowLookup) {
-  return normalizedStream(body,"workers",requestScope(signal,streamIdleMs),allowLookup);
+export function workersStream(body, signal, allowLookup, glmFlash=false) {
+  return normalizedStream(body,"workers",requestScope(signal,streamIdleMs),allowLookup,undefined,glmFlash);
 }
 export async function runProvider(model, key, messages, { stream = true, signal, effort, affinity, allowLookup = false, researchDeadline, onUsage } = {}) {
   providerInfo(model.provider);

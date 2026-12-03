@@ -36,7 +36,7 @@ export function historyRecord(body) {
       if (typeof m.picture === "string" && (generated.test(m.picture) || uploaded.test(m.picture))) message.picture = m.picture;
       if (Array.isArray(m.sources)) message.sources = m.sources.slice(0,message.research?Math.max(100,message.researchState?.allowance||100):20).flatMap(s => {
         const url = publicURL(s?.url);
-        return url ? [{title:short(s.title,180),url,engine:short(s.engine,20),...sourceDates(s),...(s.read===true?{read:true}:{}),...(message.research && s.unavailable===true?{unavailable:true}:{}),...(message.research && publicURL(s.via)?{via:s.via}:{})}] : [];
+        return url ? [{title:short(s.title,180),url,engine:short(s.engine,20),...sourceDates(s),...(s.currentFinding===true?{currentFinding:true}:{}),...(s.read===true?{read:true}:{}),...(message.research && s.unavailable===true?{unavailable:true}:{}),...(message.research && publicURL(s.via)?{via:s.via}:{})}] : [];
       });
     }
     return message;

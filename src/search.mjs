@@ -1,6 +1,6 @@
 import { publicError } from "./public-error.mjs";
 import { forbidden } from "./moderation.mjs";
-import { cleanAnswer, extractText, MODELS, REFUSAL } from "./shared.mjs";
+import { cleanAnswer, extractText, glmFlashOutput, MODELS, REFUSAL } from "./shared.mjs";
 import {contextualQuery,liveTopic} from "./live-topics.mjs";
 import {domainEvidence,forecastDateHint} from "./domain-evidence.mjs";
 
@@ -92,7 +92,7 @@ export function normalizeSources(items, cn, query = "", limit = 5) {
     if (description.length >= 100) keys.push("excerpt:" + description.toLowerCase().replace(/\s+/g, " "));
     if (keys.some((key) => seen.has(key))) continue;
     keys.forEach((key) => seen.add(key));
-    sources.push({ title, url, description, ...sourceDates(item), ...(item.read===true?{read:true}:{}), ...(item.engine ? { engine: item.engine } : {}) });
+    sources.push({ title, url, description, ...sourceDates(item), ...(item.read===true?{read:true}:{}), ...(item.currentFinding===true?{currentFinding:true}:{}), ...(item.engine ? { engine: item.engine } : {}) });
     if (sources.length >= limit) break;
   }
   return sources;
@@ -104,7 +104,7 @@ export async function searchJSON(env, instruction, input, tokens) {
     max_completion_tokens: tokens,
     chat_template_kwargs: { enable_thinking: false },
   });
-  return JSON.parse(cleanAnswer(extractText(result)).replace(/^```(?:json)?\s*|\s*```$/g, ""));
+  return JSON.parse(cleanAnswer(extractText(result),false,glmFlashOutput(MODELS[0].id)).replace(/^```(?:json)?\s*|\s*```$/g, ""));
 }
 
 const batchSize = 5;
@@ -427,7 +427,8 @@ export async function webSearch(env, text, cn, checkQuery, engine, options = {})
       } catch { signal?.throwIfAborted(); }
     }));
   }
-  const covered=selected.some(s=>statusUrls.includes(s.url) && datedStatus(s,date));
+  for(const s of selected)if(statusUrls.includes(s.url) && datedStatus(s,date))s.currentFinding=true;
+  const covered=selected.some(s=>s.currentFinding);
   const result = {searched:true, sources:selected,...(recentProgress?{currentCoverage:covered?"dated":"limited"}:{})};
   // A temporary outage at a specialist provider must not pin the next request
   // to ordinary search. Its individual web batches can still be reused.

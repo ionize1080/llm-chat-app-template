@@ -52,6 +52,7 @@ test("a mixed tutorial and current-progress question discovers a new result and 
   const record=historyRecord({messages:[{role:"assistant",content:"",search:true,sources:result.sources}]});
   assert.equal(record.messages[0].sources[0].lastModifiedDate,date);assert.equal(record.messages[0].sources[0].read,true);
   assert.equal(record.messages[0].sources[0].publishedDate,undefined);
+  assert.equal(record.messages[0].sources[0].currentFinding,true);assert.equal(record.messages[0].sources[1].currentFinding,undefined);
   const onlyOld=environment(async()=>Response.json({items:[{...old,lastModifiedDate:new Date().toISOString()}]}),()=>({ids:[0],statusIds:[0]}),()=>true,{search:false});
   assert.equal((await webSearch(onlyOld,prompt,false)).currentCoverage,"limited");
   assert.equal((await webSearch(onlyOld,"不要联网，"+prompt,false)).searched,false);

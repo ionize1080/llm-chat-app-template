@@ -456,6 +456,18 @@ function render(streaming = false, completed = null) {
     }
     if (m.researchState) {const key=id+"/"+index,details=researchView(m.researchState,activeResearch(m.researchJob?.status) || busy && index===messages.length-1,expandedResearch.has(key));details.dataset.message=key;body.prepend(details);}
     if(m.researchJob)body.prepend(researchClient.controls(m));
+    if(m.role==="assistant" && m.content && m.sources?.length){
+      const recent=m.sources.filter(s=>s.currentFinding && publicURL(s.url)).slice(0,2);
+      if(recent.length || m.currentCoverage==="limited"){
+        const note=document.createElement("aside");note.className="current-evidence";
+        note.textContent=recent.length?"进展依据":"本次资料仅能说明部分进展，最新状态仍待核实。";
+        for(const s of recent){
+          const link=document.createElement("a");link.href=s.url;link.target="_blank";link.rel="noopener noreferrer";
+          link.textContent=s.title || new URL(s.url).hostname;note.append(link);
+        }
+        body.prepend(note);
+      }
+    }
     if (m.role === "assistant" && m.summary) {
       const section=document.createElement(liveSummary?"section":"details"),title=document.createElement(liveSummary?"div":"summary"),text=document.createElement("div");
       section.className="thinking-summary"+(liveSummary?" is-thinking":"");section.setAttribute("aria-label","思考摘要");
@@ -506,9 +518,6 @@ function render(streaming = false, completed = null) {
       summary.innerHTML = icon("book") + '参考来源 <span class="source-count"></span>' + icon("chevron");
       summary.querySelector(".source-count").textContent = String(m.sources.length);
       sources.append(summary);
-      if(m.currentCoverage==="limited"){
-        const note=document.createElement("p");note.textContent="本次资料仅能说明部分进展，最新状态仍待核实。"; sources.append(note);
-      }
       const list = document.createElement("ol");
       for (const [i, source] of m.sources.slice(0, m.research ? 100 : 20).entries()) {
         const url = publicURL(source.url);
