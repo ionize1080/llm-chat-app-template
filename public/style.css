@@ -155,9 +155,12 @@ textarea {width:100%;background:none;resize:none;border:0;outline:none;max-heigh
 .body table {border-collapse:collapse;display:block;overflow:auto;font-size:14px}
 .body td,.body th {border:1px solid var(--line);padding:8px 12px;white-space:normal}
 .body th {background:var(--subtle);text-align:left}
-.body img.generated {max-width:min(100%,480px);border-radius:12px;display:block}
+.body img.generated {width:min(100%,480px);height:auto;aspect-ratio:auto 1;object-fit:contain;border-radius:12px;display:block}
 .body img.uploaded {max-width:min(100%,260px);border-radius:10px;margin-bottom:8px}
 .body .katex-display {overflow-x:auto;overflow-y:hidden;padding:4px 0}
+@media (max-width:600px) {
+  .message .body .katex-display>.katex:not(:has(.katex-tag)) {white-space:normal}
+}
 .message-actions {display:flex;align-items:center;flex-wrap:wrap;gap:3px;margin:10px 0 0 -9px;color:var(--muted)}
 .message-actions :is(button,a) {display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:7px 9px;line-height:20px;border-radius:8px;font-size:12px;text-decoration:none}
 .message-actions :is(button,a):hover {background:var(--hover);color:var(--text)}
@@ -402,8 +405,6 @@ dialog small {display:block;font-size:11px;color:var(--muted);line-height:1.8;ma
 .canvas-controls svg {width:14px;height:14px}
 .artifact-source {margin:0;padding:4px;font:13px/1.6 ui-monospace,monospace;tab-size:2;white-space:pre;color:var(--text)}
 .thinking-summary {margin:0 0 10px;color:var(--muted);font-size:13px}
-.thinking-summary summary {width:fit-content;cursor:pointer;font-weight:600}
-.thinking-summary p {border-inline-start:2px solid var(--line);padding-inline-start:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .research-job,.research-settings>div {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .research-job {margin:0 0 8px;color:var(--muted);font-size:13px}.research-job strong {color:var(--text)}
 .research-coverage {flex-basis:100%}
@@ -446,7 +447,6 @@ dialog small {display:block;font-size:11px;color:var(--muted);line-height:1.8;ma
 .message.assistant .body {font-size:16px;line-height:1.82}
 body[data-reading-font=reading] .message.assistant .body :is(p,li,blockquote,h1,h2,h3,h4) {font-family:Georgia,"Noto Serif CJK SC","Noto Serif SC","Songti SC","SimSun",serif}
 .message.assistant .body :is(pre,code) {font-family:ui-monospace,Consolas,monospace}
-.message.assistant .body .thinking-summary p {font-family:inherit}
 @media (max-height:650px){#sidebar{padding-top:10px;padding-bottom:5px}.brand{padding-bottom:5px}.brand-mark{width:32px;height:32px}.history-heading{padding-top:5px}.sidebar-bottom{margin-top:2px}}
 @media(max-width:500px){.canvas-toolbar{padding:8px;gap:4px}.canvas-toolbar .text-btn{padding-inline:4px}.canvas-toolbar h2{font-size:14px}.canvas-expand{display:none}}
 @media(max-width:1150px) and (min-width:980px) {
@@ -549,10 +549,15 @@ dialog input,.model-search {transition:border-color .15s}
 .settings-row .select-wrap select {width:100%;max-width:none;padding:7px 32px 7px 11px;border-radius:8px;font:500 13px/1.35 var(--ui-font,system-ui)}
 label.settings-row:hover {background:transparent}
 .office-pages .select-wrap select {width:auto;min-width:6.4em;min-height:32px;padding:4px 24px 4px 6px;border:0;border-radius:5px;font-size:13px;line-height:1.25}.office-pages .select-wrap::after{right:7px;width:10px;height:10px}.office-pages .select-wrap select:hover{background:var(--subtle)}
-:is(.thinking-summary,.research-progress,.slide-notes,.visual-source)>summary {display:flex;align-items:center;gap:7px;min-height:32px;cursor:pointer;list-style:none;border-radius:5px}
-:is(.thinking-summary,.research-progress,.slide-notes,.visual-source)>summary::-webkit-details-marker {display:none}
-:is(.thinking-summary,.research-progress,.slide-notes,.visual-source)>summary::before {content:"";width:6px;height:6px;flex:none;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);margin-inline:3px 5px;color:var(--muted)}
-:is(.thinking-summary,.research-progress,.slide-notes,.visual-source)[open]>summary::before {transform:rotate(135deg)}
+:is(.research-progress,.slide-notes,.visual-source)>summary {display:flex;align-items:center;gap:7px;min-height:32px;cursor:pointer;list-style:none;border-radius:5px}
+:is(.research-progress,.slide-notes,.visual-source)>summary::-webkit-details-marker {display:none}
+:is(.research-progress,.slide-notes,.visual-source)>summary::before {content:"";width:6px;height:6px;flex:none;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);margin-inline:3px 5px;color:var(--muted)}
+:is(.research-progress,.slide-notes,.visual-source)[open]>summary::before {transform:rotate(135deg)}
+.thinking-title {display:flex;align-items:baseline;gap:9px;font-weight:600}
+.thinking-duration {font-size:11px;font-weight:400;font-variant-numeric:tabular-nums}
+.thinking-stream {margin:.3em 0 .8em;padding-inline-start:10px;border-inline-start:2px solid var(--line);max-height:3.2em;overflow:auto;scrollbar-width:thin;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.thinking-summary.is-thinking .thinking-stream {height:4.8em;max-height:4.8em}
+.thinking-stream:focus-visible {outline:1px dashed var(--focus);outline-offset:2px}
 summary:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
 @media(prefers-reduced-motion:no-preference){summary::before{transition:transform .14s ease-out}}
 .inline-visual figcaption {padding:8px 12px 8px 17px;gap:3px}
@@ -567,7 +572,7 @@ summary:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
 .dark .inline-diagram {
   --diagram-red:#f79c87;--diagram-blue:#91bde6;--diagram-gold:#e6c172;--diagram-violet:#c8a8e1;--diagram-green:#98c79c
 }
-.diagram-drawing {display:block;width:100%;height:auto;overflow:visible;stroke-linejoin:round;stroke-linecap:round}
+.diagram-drawing {display:block;width:100%;height:auto;margin-inline:auto;overflow:hidden;stroke-linejoin:round;stroke-linecap:round}
 .diagram-drawing foreignObject {overflow:visible;pointer-events:none}
 .diagram-label {display:block;width:max-content;white-space:pre;text-align:center;line-height:1.25;transform:translate(-50%,-50%)}
 body[data-reading-font=reading] .diagram-label {font-family:Georgia,"Noto Serif CJK SC","Noto Serif SC","Songti SC","SimSun",serif}
@@ -585,6 +590,12 @@ body[data-reading-font=reading] .diagram-label {font-family:Georgia,"Noto Serif 
 .diagram-controls button svg {width:17px;height:17px}
 .diagram-controls input {width:clamp(62px,17vw,125px);min-width:0;margin:0;height:32px;accent-color:var(--diagram-accent);cursor:pointer}
 .diagram-controls output {font:14px/1.4 KaTeX_Main,Georgia,serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.diagram-value {display:inline-block;text-align:start}
+.diagram-label-value {font-family:KaTeX_Main,Georgia,serif;font-variant-numeric:tabular-nums}
+.body .record-lines {white-space:pre-line}
+.diagram-controls-space {height:39px}
+.inline-diagram figcaption {margin:.45em 0 0;text-align:center;color:var(--muted);font-size:.87em;line-height:1.55;line-break:strict;text-wrap:pretty;overflow-wrap:break-word}
+.inline-diagram figcaption .katex {white-space:nowrap}
 @media print {.diagram-controls {display:none}}
 
 .office-view .binary-slide {position:relative;width:100%;aspect-ratio:16/9;container-type:inline-size;overflow:hidden;background:#fffcf7;border:0;padding:0}

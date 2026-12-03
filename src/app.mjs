@@ -290,20 +290,22 @@ function renderAttachment() {
   chip.append(text, remove);
   el.append(chip);
 }
-function render(streaming = false, completed = null, visibleLength) {
+function render(streaming = false, completed = null) {
   $("#welcome").hidden = messages.length > 0;
   document.body.classList.toggle("has-messages", messages.length > 0);
   const root = $("#messages");
   const expandedSources = new Set([...root.querySelectorAll(".sources[open]")].map(el => el.dataset.message));
-  const expandedSummaries = new Set([...root.querySelectorAll(".thinking-summary[open]")].map(el => el.dataset.message));
   const expandedResearch = new Set([...root.querySelectorAll(".research-progress[open]")].map(el=>el.dataset.message));
   while(root.children.length>messages.length)root.lastElementChild.remove();
   const visibleContent = mathConversation(messages);
   const resumeIndex = !busy && mode === "chat" ? interruptedAnswer(messages) : -1;
-  if (visibleLength!==undefined && visibleContent.length) visibleContent[visibleContent.length-1]=visibleContent.at(-1).slice(0,visibleLength);
   for (const [index, m] of messages.entries()) {
     const prior = root.children[index];
     if (streaming && prior && index !== messages.length - 1 && prior.renderedContent === visibleContent[index]) continue;
+    const liveSummary=busy && index===messages.length-1 && !m.content && !m.researchState && !!m.summary;
+    const ongoing=liveSummary && streaming && prior?.querySelector(".thinking-summary.is-thinking");
+    if (ongoing) { updateThinkingText(ongoing.querySelector(".thinking-stream"),m.summary); continue; }
+    let summaryPosition;
     const node = document.createElement("article");
     node.renderedContent = visibleContent[index];
     node.className = "message " + m.role;
@@ -336,17 +338,23 @@ function render(streaming = false, completed = null, visibleLength) {
       }
     } else if (m.picture) {
       if (
-        /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(m.picture) ||
+        /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(m.picture) ||
         /^\/api\/media\/[a-f0-9-]{36}$/.test(m.picture)
       ) {
         const img = document.createElement("img");
         img.src = m.picture;
         img.className = "generated";
         img.alt = "AI 生成的图片";
+        img.onerror = () => {
+          const status=document.createElement("p");
+          status.className="error-text";status.textContent="图片未能加载。";
+          status.append(" ",actionButton("重试加载","refresh",()=>{status.replaceWith(img);img.src=m.picture;},true));
+          img.replaceWith(status);
+        };
         body.append(img);
       }
     } else if (!cleanAnswer(m.content) && busy && index === messages.length - 1) {
-      if (m.activity !== "search" && !m.researchState) {
+      if (m.activity !== "search" && !m.researchState && !liveSummary) {
         const loading = document.createElement("span"), elapsed = document.createElement("span");
         loading.className = "loading"; elapsed.className = "wait-time"; elapsed.ariaHidden = "true";
         const stages = {connecting:"正在连接模型…",waiting:"已连接，等待模型输出…",thinking:"模型正在思考…",model:"模型正在处理…",synthesis:"正在整理检索结果…"};
@@ -410,7 +418,8 @@ function render(streaming = false, completed = null, visibleLength) {
           const end=leaf.splitText(leaf.length-count),span=document.createElement("span");span.className="stream-tail";end.replaceWith(span);span.append(end);
         }
       }
-      inlineFigures(body,parsed.visuals,id+"/"+index+"/visual",{generating,expand:(key,file)=>canvas.show(key,file),download:file=>download(file,toast)});
+      if(generating && parsed.visuals.length)node.diagramDrafts=prior?.diagramDrafts || new Map();
+      inlineFigures(body,parsed.visuals,id+"/"+index+"/visual",{generating,drafts:node.diagramDrafts,expand:(key,file)=>canvas.show(key,file),download:file=>download(file,toast)});
       decorateCode(body,parsed.codeLabels,!(busy && index === messages.length-1) && !m.error && !m.truncated);
       const preferredFormat=m.primaryFormat || (m.research && expected==="md" && prompt?.role==="user"?requestedFormat(promptText(prompt),"")||expected:expected);
       files.sort((a,b)=>Number(b.format===preferredFormat)-Number(a.format===preferredFormat));
@@ -446,11 +455,23 @@ function render(streaming = false, completed = null, visibleLength) {
     if (m.researchState) {const key=id+"/"+index,details=researchView(m.researchState,activeResearch(m.researchJob?.status) || busy && index===messages.length-1,expandedResearch.has(key));details.dataset.message=key;body.prepend(details);}
     if(m.researchJob)body.prepend(researchClient.controls(m));
     if (m.role === "assistant" && m.summary) {
-      const details = document.createElement("details"), heading = document.createElement("summary"), text = document.createElement("p");
-      details.className = "thinking-summary"; details.dataset.message = id+"/"+index;
-      details.open = expandedSummaries.has(details.dataset.message);
-      heading.textContent = "思考摘要"; text.textContent = m.summary;
-      details.append(heading,text); body.prepend(details);
+      const section=document.createElement("section"),title=document.createElement("div"),text=document.createElement("div");
+      section.className="thinking-summary"+(liveSummary?" is-thinking":"");section.setAttribute("aria-label","思考摘要");
+      title.className="thinking-title";title.textContent=liveSummary?"正在思考":"思考摘要";
+      if(liveSummary || m.firstTextMs>=1000){
+        const timing=document.createElement("small");timing.className=liveSummary?"wait-time":"thinking-duration";
+        if(liveSummary)showElapsed(timing,m.startedAt);
+        else timing.textContent="等待首段 "+elapsedLabel(m.firstTextMs);
+        title.append(timing);
+      }
+      text.className="thinking-stream";text.dir="auto";text.tabIndex=0;
+      text.setAttribute("role","region");text.setAttribute("aria-label","思考摘要全文");text.setAttribute("aria-live","off");
+      text.textContent=m.summary;
+      const old=prior?.querySelector(".thinking-stream");
+      summaryPosition=old ? old.scrollTop : 0;
+      if (liveSummary || old?.parentElement.classList.contains("is-thinking"))
+        if (!old || old.scrollHeight-old.clientHeight-old.scrollTop<3) summaryPosition=Infinity;
+      section.append(title,text);body.prepend(section);
     }
     if (m.error) {
       const err = document.createElement("p");
@@ -530,7 +551,8 @@ function render(streaming = false, completed = null, visibleLength) {
       if (m.picture) {
         const download = document.createElement("a");
         download.href = m.picture;
-        download.download = "veaix-" + Date.now() + ".jpg";
+        const ext=/^data:image\/(png|webp);/.exec(m.picture)?.[1] || "jpg";
+        download.download = "veaix-" + Date.now() + "."+ext;
         download.innerHTML = icon("download") + "<span>下载图片</span>";
         actions.append(download);
       }
@@ -548,6 +570,10 @@ function render(streaming = false, completed = null, visibleLength) {
       node.append(actions);
     }
     commitMessage(root,node,prior);
+    if (summaryPosition!==undefined) {
+      const text=root.children[index].querySelector(".thinking-stream");
+      text.scrollTop=Number.isFinite(summaryPosition)?summaryPosition:text.scrollHeight;
+    }
   }
 }
 async function openConversation(h,fromSidebar=false) {
@@ -696,10 +722,20 @@ function account() {
     ? "对话自动保存到你的账户。"
     : "游客对话不会保存，刷新即清空。";
 }
+function updateThinkingText(text,summary) {
+  const previous=text.textContent;
+  if (previous===summary) return;
+  const following=text.scrollHeight-text.clientHeight-text.scrollTop<3;
+  if (text.firstChild && summary.startsWith(previous)) text.firstChild.appendData(summary.slice(previous.length));
+  else text.textContent=summary;
+  if (following) text.scrollTop=text.scrollHeight;
+}
+function elapsedLabel(ms) {
+  const seconds=Math.max(0,Math.floor(ms/1000));
+  return seconds < 1 ? "" : seconds < 60 ? seconds+" 秒" : Math.floor(seconds/60)+" 分 "+(seconds%60)+" 秒";
+}
 function showElapsed(el,started) {
-  if (!el || !started) return;
-  const seconds = Math.floor((Date.now()-started)/1000);
-  el.textContent = seconds < 1 ? "" : seconds < 60 ? seconds+" 秒" : Math.floor(seconds/60)+" 分 "+(seconds%60)+" 秒";
+  if (el && started) el.textContent=elapsedLabel(Date.now()-started);
 }
 async function siteChallenge(action) {
   if (!sitekey) sitekey=(await (await api("/api/me")).json()).turnstileSitekey;
@@ -799,7 +835,7 @@ async function generate(retry = false, resume = false) {
     search,...(research?{research:true}:{}),
     ...(search ? {searched:!!partial?.searched || !!savedSources?.length} : {}),
     ...(savedSources?.length ? {sources:savedSources} : {}),
-    ...(partial?.summary ? {summary:partial.summary} : {}),
+    ...(partial?.summary ? {summary:partial.summary,firstTextMs:partial.firstTextMs} : {}),
     format: partial ? partialFormat : mode === "chat" ? requestedFormat(promptText(messages.at(-1)), $("#file-format").value || priorFormat, messages.at(-2)?.format) || (research?"md":"") : "",
   };
   if(research)response.primaryFormat=response.format;
@@ -814,16 +850,12 @@ async function generate(retry = false, resume = false) {
   enable();
   render();
   scrollEnd();
-  let timeout, frame=0, nextPaint=0, paintedLength=response.content.length;
+  let timeout, frame=0, nextPaint=0;
   function paint(now){
     if(now<nextPaint){frame=requestAnimationFrame(paint);return;}
-    const remaining=response.content.length-paintedLength;
-    const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
-    paintedLength+=reduce?remaining:Math.min(remaining,Math.max(5,Math.ceil(remaining*.55),remaining-180));
-    if(/[\uD800-\uDBFF]/.test(response.content.charAt(paintedLength-1)))paintedLength++;
     const near=scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<150;
-    render(true,null,paintedLength);if(near)scrollEnd();nextPaint=now+55;
-    frame=paintedLength<response.content.length?requestAnimationFrame(paint):0;
+    render(true);if(near)scrollEnd();nextPaint=now+(response.content?40:100);
+    frame=0;
   }
   const schedulePaint=()=>{if(!frame)frame=requestAnimationFrame(paint);};
   const waitClock = setInterval(()=>showElapsed($("#messages .message:last-child .wait-time"),response.startedAt),1000);
@@ -882,6 +914,7 @@ async function generate(retry = false, resume = false) {
           return save(selected.id,[...messages.slice(0,-1),{...response,error:"连接中断，草稿已保留。"}]);
         },
         onEvent:obj => {
+          if (!partial && response.firstTextMs===undefined && response.content.trim()) response.firstTextMs=Date.now()-response.startedAt;
           if (obj.activity) {
             const {stage}=obj.activity;
             if (Array.isArray(obj.activity.sources)) response.sources = obj.activity.sources;

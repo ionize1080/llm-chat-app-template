@@ -718,14 +718,24 @@ test("public summaries update separately, terminal SSE releases a still-open soc
   await page.evaluate(()=>window.sendFixture({activity:{stage:"thinking"}}));
   await page.getByText("模型正在思考…",{exact:false}).waitFor();
   await page.evaluate(()=>window.sendFixture({summary:"正在比较两个方案。"}));
-  const details=page.locator(".thinking-summary"); await details.locator("summary").click(); assert(await details.locator("p").isVisible());
+  const details=page.locator(".thinking-summary");
+  const stream=details.getByRole("region",{name:"思考摘要全文"});await stream.waitFor();
+  assert(await details.getByText("正在比较两个方案。",{exact:true}).first().isVisible());
+  assert.equal(await details.locator("summary,button").count(),0);assert.equal(await page.locator(".loading").count(),0);
+  const more="\n"+Array.from({length:24},(_,i)=>"公开摘要 "+i).join("\n");
+  await page.evaluate(text=>window.sendFixture({summary:text}),more);
+  await page.waitForFunction(()=>document.querySelector(".thinking-stream")?.scrollTop>20);
+  await stream.evaluate(s=>{s.scrollTop=0;});
+  await page.evaluate(()=>window.sendFixture({summary:"\n最后的说明。"}));
+  await page.waitForFunction(()=>document.querySelector(".thinking-stream")?.textContent.endsWith("最后的说明。"));
+  assert.equal(await stream.evaluate(s=>s.scrollTop),0);
   const saved=page.waitForResponse(r=>r.request().method()==="PUT" && new URL(r.url()).pathname.startsWith("/api/history/"));
   await page.evaluate(()=>{window.sendFixture({response:"正文。"});window.sendFixture("[DONE]");});
   assert.equal((await saved).status(),200); assert(await page.evaluate(()=>window.fixtureClosed));
-  assert(await details.locator("p").isVisible()); assert.equal(await page.getByRole("button",{name:"在画布中查看"}).count(),0);
+  assert(await stream.isVisible()); assert.equal(await page.getByRole("button",{name:"在画布中查看"}).count(),0);
   assert(await page.locator("#canvas-panel").isHidden());
   await visit(page); await page.locator(".history-row > button").first().click();
-  await details.locator("summary").click(); assert.equal(await details.locator("p").textContent(),"正在比较两个方案。");
+  await stream.waitFor();assert.equal(await stream.textContent(),"正在比较两个方案。"+more+"\n最后的说明。");
 });
 
 test("inline chart preserves interaction across stream chunks, expands, replays and downloads an offline copy",async()=>{
@@ -769,18 +779,21 @@ test("inline diagrams typeset labels, retain a scrubbed parameter during streami
     {type:"label",x:210,y:50,text:"传感器"}]};
   const scene={viewBox:[0,0,290,155],title:"球体的水平截面",parameter:{label:"z/R",min:0,max:1,value:0.5},elements:[
     {type:"ellipse",cx:130,cy:"115-80*t",rx:"80*sqrt(1-t^2)",ry:"16*sqrt(1-t^2)",stroke:"accent"},
-    {type:"label",x:220,y:70,tex:"\\sqrt{R^2-z^2}"}]};
+    {type:"label",x:220,y:70,tex:"A/(\\pi R^2)=",value:"1-t^2"}],caption:"截面比例为 $1-(z/R)^2$。"};
   await page.locator("#input").fill("请用静态和动态图分别说明"); await page.locator("#input").press("Enter");
   await page.waitForFunction(()=>window.diagramChunk);
   const fence=data=>"~~~veaix-diagram\n"+JSON.stringify(data)+"\n";
-  await page.evaluate(text=>window.diagramChunk({response:text}),"先看反馈。\n\n"+fence(staticScene)+"~~~\n\n再看截面。\n\n"+fence(scene));
+  const open=fence(scene),cut=open.indexOf(',{"type":"label"');
+  await page.evaluate(text=>window.diagramChunk({response:text}),"先看反馈。\n\n"+fence(staticScene)+"~~~\n\n再看截面。\n\n"+open.slice(0,cut+1));
   const figures=page.locator(".inline-diagram"),moving=figures.nth(1);
-  await figures.first().locator("[marker-end]").waitFor({state:"attached"}); await page.getByText("正在生成图形…").waitFor();
+  await figures.first().locator("[marker-end]").waitFor({state:"attached"});await moving.locator("ellipse").waitFor();
+  assert.equal(await moving.getAttribute("aria-busy"),"true");assert.equal(await moving.getByRole("slider").count(),0);
   assert.equal(await figures.first().locator("button,iframe,input").count(),0);
-  await page.evaluate(()=>window.diagramChunk({response:"~~~\n\n"}));
+  await page.evaluate(text=>window.diagramChunk({response:text}),open.slice(cut+1)+"~~~\n\n");
   const slider=moving.getByRole("slider"),ellipse=moving.locator("ellipse");
   await moving.locator("foreignObject .katex").waitFor(); await slider.focus(); await slider.press("End");
   assert.equal(await ellipse.getAttribute("rx"),"0");
+  assert.equal(await moving.locator(".diagram-label-value").textContent(),"0.00");assert(await moving.locator("figcaption .katex").isVisible());
   await slider.evaluate(el=>{window.scrubbedSlider=el;});
   const saved=page.waitForResponse(r=>r.request().method()==="PUT" && r.url().includes("/api/history/"));
   await page.evaluate(()=>{window.diagramChunk({response:"两者均可在正文阅读。"});window.diagramChunk("[DONE]");});
@@ -790,6 +803,11 @@ test("inline diagrams typeset labels, retain a scrubbed parameter during streami
   await page.waitForFunction(()=>Number(document.querySelector(".inline-diagram input").value)>1 && Number(document.querySelector(".inline-diagram input").value)<1000);
   await moving.getByRole("button",{name:"暂停演示"}).click();
   await page.setViewportSize({width:320,height:740}); await page.locator("#theme").click();
+  const positions=()=>moving.evaluate(f=>[...f.querySelectorAll("button,input,output"),f.nextElementSibling].map(el=>{
+    const {x,y,width,height}=el.getBoundingClientRect();return [x,y,width,height];
+  }));
+  await slider.focus();await slider.press("Home");const stationary=await positions();
+  for(const key of ["ArrowRight","End","Home"]) {await slider.press(key);assert.deepEqual(await positions(),stationary);}
   assert(await moving.evaluate(f=>getComputedStyle(f).backgroundColor==="rgba(0, 0, 0, 0)" && getComputedStyle(f).borderWidth==="0px" && f.getBoundingClientRect().right<=320));
   const historyURL=page.url(); await visit(page,new URL(historyURL).search);
   await slider.waitFor(); assert.equal(await slider.inputValue(),"500"); assert.equal(await figures.count(),2);

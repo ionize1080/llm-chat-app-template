@@ -24,6 +24,7 @@ export function historyRecord(body) {
       if(m.research===true && formats.includes(m.primaryFormat))message.primaryFormat=m.primaryFormat;
       if (m.error) message.error = short(m.error,600);
       if (m.summary) message.summary = short(m.summary,12000);
+      if (Number.isSafeInteger(m.firstTextMs) && m.firstTextMs>=0 && m.firstTextMs<=86400000) message.firstTextMs=m.firstTextMs;
       if (researchId(m.researchJobId)) message.researchJobId=m.researchJobId;
       if (m.research === true) {message.research=true;message.researchState=savedResearchState(m.researchState);}
       if (m.search === true) {

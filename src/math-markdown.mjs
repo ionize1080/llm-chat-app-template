@@ -23,7 +23,12 @@ export function parseMathMarkdown(source,{captureVisualSource=false}={}) {
     return `<${tag} data-veaix-math="${index}"></${tag}>`;
   };
   const markdown = new Marked({gfm:true});
-  markdown.use({renderer:{code(token) {
+  markdown.use({renderer:{paragraph(token) {
+    // Plain numbered records deliberately occupy one row each in the source.
+    if (/(?:^|\n)\d+[ \t][^\n]*\n\d+[ \t][^\n]*\n\d+[ \t]/.test(token.text))
+      return '<p class="record-lines">'+this.parser.parseInline(token.tokens)+'</p>\n';
+    return false;
+  },code(token) {
     const kind=(token.lang||"").trim().split(/\s+/)[0].toLowerCase();
     const diagram = kind==="veaix-diagram" || kind==="veaix-geometry";
     if(diagram && (++diagrams>32 || token.text.length>120000)) return '<p class="visual-wait">示意图超出了单次回答的绘图容量。</p>\n';

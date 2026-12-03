@@ -6,14 +6,14 @@ const operations = new Map([
 ]);
 const functions = new Map([
   ["sqrt", Math.sqrt], ["abs", Math.abs], ["sin", Math.sin], ["cos", Math.cos],
-  ["tan", Math.tan], ["min", Math.min], ["max", Math.max], ["atan2", Math.atan2],
+  ["tan", Math.tan], ["exp", Math.exp], ["ln", Math.log], ["min", Math.min], ["max", Math.max], ["atan2", Math.atan2],
 ]);
 const precedence = {"+":1, "-":1, "*":2, "/":2, "^":4};
 const invalid = () => { throw new TypeError("Invalid geometry"); };
 const finite = value => Number.isFinite(value) && Math.abs(value) <= 1e8;
-const valueAt = (coordinate,t) => typeof coordinate === "function" ? coordinate(t) : coordinate;
+const valueAt = (coordinate,t,x) => typeof coordinate === "function" ? coordinate(t,x) : coordinate;
 function combine(fn, args) {
-  return args.some(arg => typeof arg === "function") ? t => fn(...args.map(arg => valueAt(arg,t))) : fn(...args);
+  return args.some(arg => typeof arg === "function") ? (t,x) => fn(...args.map(arg => valueAt(arg,t,x))) : fn(...args);
 }
 
 export function coordinate(value, variables = new Map()) {
@@ -77,7 +77,7 @@ function pathData(d, scalar) {
 const fields = new Map([
   ["line", ["x1","y1","x2","y2"]], ["circle", ["cx","cy","r"]], ["ellipse", ["cx","cy","rx","ry"]],
   ["rect", ["x","y","width","height"]], ["point", ["x","y"]], ["label", ["x","y"]],
-  ["polygon", []], ["polyline", []], ["path", []],
+  ["polygon", []], ["polyline", []], ["path", []], ["plot", []],
 ]);
 const spatial = new Set(["line3d","sphere3d","disk3d","polygon3d","polyline3d","label3d"]);
 const planes = new Map([["xy",[[1,0,0],[0,1,0]]],["xz",[[1,0,0],[0,0,1]]],["yz",[[0,1,0],[0,0,1]]]]);
@@ -85,7 +85,30 @@ const paints = new Set(["ink","muted","accent","red","blue","gold","violet","gre
 const bounded = (value, fallback, max) => finite(value) ? Math.max(0,Math.min(max,value)) : fallback;
 const caption = (value, limit) => typeof value === "string" ? value.trim().slice(0,limit) : "";
 
-function readElement(item, scalar) {
+// Sample a mathematical graph in data units. The model supplies the formula,
+// rather than an approximation made of hand-written screen coordinates.
+function functionPath(item, vars, height) {
+  const {origin,scale,domain,expr}=item;
+  if (![origin,scale,domain].every(pair=>Array.isArray(pair) && pair.length===2 && pair.every(finite)) ||
+      scale.some(v=>v<=0) || domain[1]<=domain[0] || typeof expr!=="string") invalid();
+  const graphVars=new Map(vars);
+  graphVars.set("x",(_,x)=>x);
+  const fn=coordinate(expr,graphVars);
+  const moving=(expr.match(/[a-zA-Z][a-zA-Z0-9_]*/g)||[]).some(name=>name==="t" || name!=="x" && typeof vars.get(name)==="function");
+  function path(t) {
+    let d="",previous;
+    for(let i=0;i<=96;i++) {
+      const x=domain[0]+(domain[1]-domain[0])*i/96;
+      const px=origin[0]+scale[0]*x, py=origin[1]-scale[1]*valueAt(fn,t,x);
+      if (!finite(px) || !finite(py)) { previous=undefined; continue; }
+      d+=(previous===undefined || Math.abs(py-previous)>height ? "M" : "L")+px+" "+py;
+      previous=py;
+    }
+    return d;
+  }
+  return moving ? path : path(0);
+}
+function readElement(item, scalar, vars, height) {
   if (!fields.has(item?.type) && !spatial.has(item?.type)) invalid();
   const type = item.type, attrs = {};
   for (const key of fields.get(type) || []) {
@@ -94,6 +117,7 @@ function readElement(item, scalar) {
   }
   if (type === "point" && item.r !== undefined) attrs.r = scalar(item.r);
   if (type === "path") attrs.d = pathData(item.d,scalar);
+  if (type === "plot") attrs.d = functionPath(item,vars,height);
   if (type === "polygon" || type === "polyline") {
     if (!Array.isArray(item.points) || item.points.length < 2 || item.points.length > 240) invalid();
     const pairs = item.points.map(pair => {
@@ -103,7 +127,9 @@ function readElement(item, scalar) {
     attrs.points = joined(pairs.flat()," ");
   }
   const tex = caption(item.tex,300), text = caption(item.text,300);
-  if ((type === "label" || type === "label3d") && !tex && !text) invalid();
+  const label=type === "label" || type === "label3d";
+  const value=label && item.value!=null ? scalar(item.value) : undefined;
+  if (label && !tex && !text && value===undefined) invalid();
   let world = null;
   if (spatial.has(type)) {
     const points = type === "line3d" ? [item.from,item.to] :
@@ -118,7 +144,8 @@ function readElement(item, scalar) {
   }
   const stroke = paints.has(item.stroke) ? item.stroke : "ink";
   const solid = type === "point" || type === "sphere3d";
-  return {type,attrs,world,tex,text,plane:planes.get(item.plane ?? "xz"),anchor:["start","end"].includes(item.anchor) ? item.anchor : "middle",
+  return {type,attrs,world,tex,text,value,digits:Number.isInteger(item.digits)?Math.max(0,Math.min(5,item.digits)):2,
+    plane:planes.get(item.plane ?? "xz"),anchor:["start","end"].includes(item.anchor) ? item.anchor : "middle",
     dx:finite(item.dx) ? item.dx : 0,dy:finite(item.dy) ? item.dy : 0,
     arrow:["start","end","both"].includes(item.arrow) ? item.arrow : "",
     stroke,fill:paints.has(item.fill) ? item.fill : solid ? stroke : "none",
@@ -144,10 +171,44 @@ function defineVariables(definitions) {
   return vars;
 }
 
+// Exact unit-radius construction. Both solids use the same world height t.
+function cavalieri(data) {
+  const left=-1.55, right=1.55, elements=[];
+  const line=(from,to,style={})=>elements.push({type:"line3d",from,to,stroke:"muted",...style});
+  const ring=(x,y,r,style={})=>elements.push({type:"disk3d",plane:"xz",at:[x,y,0],r,stroke:"muted",...style});
+  const label=(at,tex,dy=0,value)=>elements.push({type:"label3d",at,tex,dy,value});
+  for (const angle of [0,Math.PI/2]) {
+    const points=Array.from({length:41},(_,i)=>{
+      const a=i*Math.PI/40;
+      return [left+Math.cos(a)*Math.cos(angle),Math.sin(a),Math.cos(a)*Math.sin(angle)];
+    });
+    elements.push({type:"polyline3d",points,stroke:"muted",dashed:angle!==0});
+  }
+  ring(left,0,1); ring(right,0,1); ring(right,1,1);
+  for (const side of [-1,1]) {
+    line([right+side,0,0],[right+side,1,0]);
+    line([right,0,0],[right+side,1,0],{dashed:true});
+  }
+  const section={stroke:"accent",fill:"accent",fillOpacity:.3,strokeWidth:2};
+  ring(left,"h","sqrt(1-h^2)",section); ring(right,"h",1,{...section,inner:"h"});
+  // The inner rim remains legible even when seen through the cylinder.
+  ring(right,"h","h",{stroke:"accent"});
+  for (const x of [left,right]) {
+    line([x,0,0],[x,"h",0],{dashed:true});
+    label([x,"h",0],"z",-10);
+  }
+  label([left,0,0],"\\pi(R^2-z^2)",41); label([right,0,0],"\\pi R^2-\\pi z^2",41);
+  for (const x of [left,right]) label([x,0,0],"A/(\\pi R^2)=",64,"1-h^2");
+  const fixed=Number.isFinite(data.height) && data.height>=0 && data.height<=1;
+  return {title:data.title || "Cavalieri",caption:data.caption,viewBox:[0,0,420,191],camera:{origin:[210,112],scale:66,yaw:0,pitch:.24},
+    parameter:fixed?null:{label:"z/R",min:0,max:1,value:.5},vars:{h:fixed?data.height:"t"},elements};
+}
+
 export function readDiagram(source) {
   try {
     if (typeof source !== "string" || source.length > 120000) return null;
-    const data = JSON.parse(source), box = data.viewBox;
+    const input = JSON.parse(source);
+    const data = input?.construction === "cavalieri" ? cavalieri(input) : input, box = data.viewBox;
     if (!Array.isArray(box) || box.length !== 4 || !box.every(finite) || box[2] <= 0 || box[3] <= 0 ||
         !Array.isArray(data.elements) || !data.elements.length || data.elements.length > 240) return null;
     let parameter = null;
@@ -157,7 +218,8 @@ export function readDiagram(source) {
       parameter = {min,max,value:finite(value) ? Math.max(min,Math.min(max,value)) : (min+max)/2,label:caption(label,80) || "t"};
     }
     const vars = defineVariables(data.vars), scalar = value => coordinate(value,vars);
-    const elements = data.elements.map(item => readElement(item,scalar));
+    if (data.elements.filter(item=>item?.type==="plot").length>12) return null;
+    const elements = data.elements.map(item => readElement(item,scalar,vars,box[3]));
     let camera = null;
     if (elements.some(element => element.world)) {
       const c = data.camera || {}, origin = c.origin ?? [box[0]+box[2]/2,box[1]+box[3]/2];
@@ -165,8 +227,42 @@ export function readDiagram(source) {
       if (!Array.isArray(origin) || origin.length !== 2 || !origin.every(finite) || !finite(scale) || scale <= 0) return null;
       camera = {origin,scale,yaw:scalar(c.yaw ?? 0.4),pitch:scalar(c.pitch ?? 0.25)};
     }
-    return {title:caption(data.title,200) || "示意图",viewBox:box,parameter,camera,elements};
+    return {title:caption(data.title,200) || "示意图",caption:caption(data.caption,360),viewBox:box,parameter,camera,elements};
   } catch { return null; }
+}
+
+// Expose only complete, validated elements from an open JSON fence. Snapshot
+// at 1, 2, 4, ... elements so streaming a large scene doesn't redraw it per token.
+export function diagramPrefix(source) {
+  if (source.length>120000) return "";
+  const end=source.trimEnd();
+  if (end.endsWith("}")) {
+    try { JSON.parse(end); return end; } catch { /* An element may have just ended. */ }
+  }
+  const start=/"elements"\s*:\s*\[/.exec(source);
+  if (!start) return "";
+  const list=start.index+start[0].length;
+  let header;
+  try { header=JSON.parse(source.slice(0,list)+"]}"); } catch { return ""; }
+  if (!Array.isArray(header?.viewBox) || !Array.isArray(header.elements)) return "";
+  let quoted=false,escaped=false,depth=0,count=0,boundary=0;
+  for (let i=list;i<source.length;i++) {
+    const ch=source[i];
+    if (quoted) {
+      if (escaped) escaped=false;
+      else if (ch==="\\") escaped=true;
+      else if (ch==='"') quoted=false;
+    } else if (ch==='"') quoted=true;
+    else if (ch==="{" || ch==="[") depth++;
+    else if (ch==="}" || ch==="]") {
+      if (!depth) break;
+      if (--depth===0) {
+        if (++count>240) return "";
+        if ((count & (count-1))===0) boundary=i+1;
+      }
+    }
+  }
+  return boundary ? source.slice(0,boundary)+"]}" : "";
 }
 
 export function projection(camera,t,yawOffset,pitchOffset) {

@@ -1,5 +1,6 @@
 import {chartSpec,chartDocument} from "./inline-chart.mjs";
 import {mountDiagram} from "./inline-diagram.mjs";
+import {diagramPrefix,readDiagram} from "./diagram-scene.mjs";
 import {icon} from "./icons.mjs";
 
 const pending=new WeakMap();
@@ -41,21 +42,33 @@ window.addEventListener("message",event=>{
   if(!pending.has(frame))return;
   const doc=pending.get(frame);pending.delete(frame);event.ports[0].postMessage({html:doc,autosize:true});event.ports[0].close();
 });
-export function inlineFigures(body,specs,prefix,{expand,download,generating}){
+export function inlineFigures(body,specs,prefix,{expand,download,generating,drafts}){
   const rendered=new Set();
   body.querySelectorAll("[data-inline-figure]").forEach(slot=>{
     const index=Number(slot.dataset.inlineFigure),spec=specs[index];
     if(!Number.isInteger(index) || !spec || rendered.has(index)){slot.removeAttribute("data-inline-figure");return;}
     rendered.add(index);
-    if(!spec.complete){slot.className="visual-wait";slot.textContent=generating?"正在生成图形…":"图形代码未完整生成。";return;}
-    if(spec.kind==="veaix-diagram" || spec.kind==="veaix-geometry"){
+    const native=spec.kind==="veaix-diagram" || spec.kind==="veaix-geometry";
+    const draft=!spec.complete && generating && native ? diagramPrefix(spec.text) : "";
+    if (spec.complete) drafts?.delete(index);
+    if(native && (spec.complete || draft)){
       const figure=make("figure","inline-diagram");
       figure.dataset.visualKey=prefix+"/"+index;
-      figure.visualSource=spec.text;
-      figure.activateVisual=()=>mountDiagram(figure,spec.text);
-      slot.replaceWith(figure);
-      return;
+      figure.visualSource=spec.complete ? spec.text : draft;
+      let scene;
+      if (draft) {
+        const cached=drafts?.get(index);
+        if (cached?.source===draft) scene=cached.scene;
+        else { scene=readDiagram(draft);drafts?.set(index,{source:draft,scene}); }
+      }
+      if(spec.complete || scene?.elements.some(el=>el.type!=="label" && el.type!=="label3d")){
+        if(draft) figure.setAttribute("aria-busy","true");
+        figure.activateVisual=()=>mountDiagram(figure,scene || spec.text,!!draft);
+        slot.replaceWith(figure);
+        return;
+      }
     }
+    if(!spec.complete){slot.className="visual-wait";slot.textContent=generating?"正在生成图形…":"图形代码未完整生成。";return;}
     const file=materialize(spec);
     if(!file){const fallback=make("details","visual-source"),title=make("summary"),pre=make("pre");
       title.textContent="图形格式未识别，查看源内容";pre.textContent=spec.text;fallback.append(title,pre);slot.replaceWith(fallback);return;}
@@ -107,7 +120,7 @@ export function commitMessage(root,node,prior){
       prior.before(node);
       for(const next of node.querySelectorAll(figures)){
         const original=old.get(next.dataset.visualKey);
-        if(!original || original.className!==next.className || original.visualSource!==next.visualSource)continue;
+        if(!original || original.className!==next.className || original.visualSource!==next.visualSource || original.ariaBusy!==next.ariaBusy)continue;
         if(typeof Element.prototype.moveBefore==="function"){next.parentNode.moveBefore(original,next);next.remove();}
         else if(original.classList.contains("inline-diagram"))next.replaceWith(original);
       }

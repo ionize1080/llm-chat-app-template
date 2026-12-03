@@ -1,11 +1,12 @@
 import {readDiagram, projection, positioned} from "./diagram-scene.mjs";
 import {renderMathHTML} from "./math-markdown.mjs";
+import {mathToken,escapedAt} from "./math-tokens.mjs";
 import {icon} from "./icons.mjs";
 
 const svgNS = "http://www.w3.org/2000/svg";
 const svgNode = tag => document.createElementNS(svgNS,tag);
 const color = name => name === "none" ? "none" : "var(--diagram-"+name+")";
-const tags = {point:"circle",label:"foreignObject",label3d:"foreignObject",sphere3d:"circle",disk3d:"path",line3d:"line",polygon3d:"polygon",polyline3d:"polyline"};
+const tags = {point:"circle",plot:"path",label:"foreignObject",label3d:"foreignObject",sphere3d:"circle",disk3d:"path",line3d:"line",polygon3d:"polygon",polyline3d:"polyline"};
 let sequence = 0;
 
 function diagramDefinitions(defs) {
@@ -40,12 +41,29 @@ function mathLabel(tex) {
   return span;
 }
 
+function diagramCaption(content) {
+  const caption=document.createElement("figcaption");
+  let plain=0;
+  for(let i=0;i<content.length;i++){
+    if ((content[i]!=="$" && content[i]!=="\\") || escapedAt(content,i)) continue;
+    const token=mathToken(content.slice(i));
+    if(!token || token.pending) continue;
+    caption.append(content.slice(plain,i),mathLabel(token.text));
+    i+=token.raw.length-1; plain=i+1;
+  }
+  caption.append(content.slice(plain));
+  return caption;
+}
+
 function drawingNode(element, unit, definition) {
   const node = svgNode(tags[element.type] || element.type);
   if (element.type === "label" || element.type === "label3d") {
     node.setAttribute("width","1"); node.setAttribute("height","1"); node.setAttribute("overflow","visible");
     const label = element.tex ? mathLabel(element.tex) : document.createElement("span");
     if (!element.tex) label.textContent = element.text;
+    if (element.value!==undefined) {
+      const number=document.createElement("span");number.className="diagram-label-value";label.append(number);
+    }
     label.className = "diagram-label";
     label.dataset.anchor = element.anchor;
     label.style.color = color(element.fill === "none" ? element.stroke : element.fill);
@@ -80,7 +98,15 @@ function playback(figure, parameter, update) {
   readout.setAttribute("aria-live","off");
   readout.append(mathLabel(parameter.label)," = ",value);
   label.append(input,readout); controls.append(play,label); figure.append(controls);
-  const display = new Intl.NumberFormat(undefined,{maximumSignificantDigits:4});
+  const logStep=Math.log10(max-min)-3, magnitude=Math.max(Math.abs(min),Math.abs(max));
+  const digits=Math.max(0,Math.ceil(-logStep)),precision=Math.max(1,Math.min(15,1+Math.ceil(Math.log10(magnitude)-logStep)));
+  const scientific=digits>6 || magnitude>=1e7;
+  const display = new Intl.NumberFormat(undefined,scientific ? {notation:"scientific",maximumSignificantDigits:precision} :
+    {useGrouping:false,maximumFractionDigits:digits});
+  // Reserve space once for a signed value with the slider's full precision.
+  const integerChars=String(Math.ceil(magnitude)).length;
+  value.className="diagram-value";
+  value.style.width=(scientific ? precision+7 : integerChars+(min<0?1:0)+(digits?digits+1:0)+.5)+"ch";
   let frame = 0;
   function button(playing) {
     play.title = playing ? "暂停演示" : "播放演示";
@@ -102,7 +128,7 @@ function playback(figure, parameter, update) {
     const advance = now => {
       if (!figure.isConnected || document.hidden) { stop(); return; }
       const fraction = Math.min(1,at+(now-start)/8000);
-      input.value = String(Math.round(fraction*1000)); paint(min+(max-min)*fraction);
+      input.value = String(Math.round(fraction*1000)); paint(min+(max-min)*Number(input.value)/1000);
       if (fraction < 1) frame = requestAnimationFrame(advance); else stop();
     };
     frame = requestAnimationFrame(advance);
@@ -168,9 +194,9 @@ function fitSpatialScene(scene) {
   if (extent>0 && space>0) scene.camera.scale = Math.max(scene.camera.scale,Math.min(1.8*scene.camera.scale,space*0.78/extent));
 }
 
-export function mountDiagram(figure, source) {
+export function mountDiagram(figure, source, draft=false) {
   figure.dataset.mounted = "true";
-  const scene = readDiagram(source);
+  const scene = typeof source==="string" ? readDiagram(source) : source;
   if (!scene) {
     const message = document.createElement("span"); message.className = "visual-wait";
     message.textContent = "这幅示意图的数据不完整，无法显示。"; figure.append(message); return;
@@ -179,7 +205,8 @@ export function mountDiagram(figure, source) {
   const definition = diagramDefinitions(defs), [, ,width,height] = scene.viewBox;
   const displayWidth = Math.min(660,Math.max(290,width),390*width/height);
   const unit = width/displayWidth;
-  figure.style.maxWidth = displayWidth+"px";
+  figure.style.maxWidth = (scene.caption ? Math.max(480,displayWidth) : displayWidth)+"px";
+  svg.style.maxWidth=displayWidth+"px";
   svg.classList.add("diagram-drawing");
   svg.setAttribute("viewBox",scene.viewBox.join(" ")); svg.setAttribute("width",width); svg.setAttribute("height",height);
   svg.style.fontSize = (16*unit)+"px"; svg.setAttribute("role","img"); svg.setAttribute("aria-label",scene.title);
@@ -188,7 +215,8 @@ export function mountDiagram(figure, source) {
     const node = drawingNode(element,unit,definition);
     if (element.world && !world.parentNode) svg.append(world);
     (element.world ? world : svg).append(node);
-    return {element,node,dynamic:!!element.world || Object.values(element.attrs).some(v => typeof v === "function")};
+    return {element,node,readout:node.querySelector(".diagram-label-value"),
+      dynamic:!!element.world || typeof element.value==="function" || Object.values(element.attrs).some(v => typeof v === "function")};
   });
   const labels = shapes.filter(shape=>shape.node.localName==="foreignObject");
   const worldLabels = svgNode("g");
@@ -207,6 +235,11 @@ export function mountDiagram(figure, source) {
       shape.position = position;
       if (!position) { node.setAttribute("visibility","hidden"); continue; }
       node.removeAttribute("visibility");
+      if (shape.readout) {
+        const value=typeof element.value==="function" ? element.value(t) : element.value;
+        const text=Number.isFinite(value)?value.toFixed(element.digits):"—";
+        if (shape.readout.textContent!==text) shape.readout.textContent=text;
+      }
       for (const [name,number] of Object.entries(position.attrs)) node.setAttribute(name,number);
       if (node.parentNode === world) depths.push([node,position.depth]);
     }
@@ -241,14 +274,20 @@ export function mountDiagram(figure, source) {
     }
     placeLabels(labels,scene.viewBox);
   }
-  const stop = scene.parameter && playback(figure,scene.parameter,paint);
-  if (!scene.parameter) paint(t);
+  const stop = scene.parameter && !draft && playback(figure,scene.parameter,paint);
+  if (!stop) paint(t);
+  if (draft && scene.parameter) {
+    const space=document.createElement("div"); space.className="diagram-controls-space";figure.append(space);
+  }
+  if (scene.caption) figure.append(diagramCaption(scene.caption));
   if (labels.length) {
     measure();
-    new ResizeObserver(measure).observe(svg);
-    document.fonts.ready.then(measure);
+    if (!draft) {
+      new ResizeObserver(measure).observe(svg);
+      document.fonts.ready.then(measure);
+    }
   }
-  if (scene.camera) rotateDrawing(svg,(dx,dy,reset) => {
+  if (scene.camera && !draft) rotateDrawing(svg,(dx,dy,reset) => {
     stop?.();
     yaw = reset ? 0 : yaw+dx; pitch = reset ? 0 : pitch+dy;
     paint(t);

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {coordinate,readDiagram,positioned,projection} from "../src/diagram-scene.mjs";
+import {coordinate,diagramPrefix,readDiagram,positioned,projection} from "../src/diagram-scene.mjs";
 import {parseMathMarkdown} from "../src/math-markdown.mjs";
 import {filesIn,fileInstructions,requestedDiagram} from "../src/file-format.mjs";
 import {diagramRepair} from "../src/diagram-repair.mjs";
@@ -13,6 +13,8 @@ test("native diagrams keep their place among prose and math, including partial o
   assert.deepEqual(answer.math.map(item=>item.tex),["a","b"]);
   assert.match(answer.html,/Before[\s\S]*data-inline-figure[\s\S]*After/);
   assert.equal(filesIn(first+last).length,0);
+  assert.match(parseMathMarkdown("0001 first\n0002 second\n0003 third\nEND-0003").html,/class="record-lines"/);
+  assert.doesNotMatch(parseMathMarkdown("2026 first line\nnormal prose\ncontinues here").html,/record-lines/);
   assert.equal(parseMathMarkdown("~~~~markdown\n"+first+last+"\n~~~~").visuals.length,0);
   assert.equal(parseMathMarkdown((first+last+"\n\n").repeat(12)).visuals.length,12);
   assert.match(fileInstructions(),/veaix-diagram/);
@@ -26,6 +28,41 @@ test("coordinate arithmetic respects signed powers, domains, and a bounded vocab
   for (const source of ["1/0","sin()","sqrt(t,3)","a.b","t=4","1+","0x20","(2+3","9".repeat(300)]) {
     assert.throws(()=>coordinate(source));
   }
+});
+
+test("an open scene exposes only complete JSON shapes with their own coordinate definitions",()=>{
+  const header='{"title":"A [brace]","viewBox":[0,0,200,100],"vars":{"R":20},"elements":[';
+  const line='{"type":"circle","cx":40,"cy":50,"r":"R"}';
+  const label=JSON.stringify({type:"label",x:40,y:30,text:'quotes " and } ] remain text'});
+  for(const partial of [header,header+line.slice(0,-1),'{"meta":{"elements":['+line])
+    assert.equal(diagramPrefix(partial),"");
+  const scene=readDiagram(diagramPrefix(header+line+","+label.slice(0,-1)));
+  assert.equal(scene.elements.length,1);assert.equal(scene.elements[0].attrs.r,20);
+  assert.equal(readDiagram(diagramPrefix(header+line+","+label+",")).elements.length,2);
+  assert.equal(diagramPrefix(header+line+"]}"),header+line+"]}");
+});
+
+test("built-in Cavalieri sections share height and area at both limits and intermediate positions",()=>{
+  const source=JSON.stringify({construction:"cavalieri"}),scene=readDiagram(source);
+  const sections=scene.elements.filter(el=>el.type==="disk3d" && el.fill==="accent");
+  assert.equal(sections.length,2);assert.equal(scene.parameter.label,"z/R");
+  for(const t of [0,.25,.5,.999,1]){
+    const [disk,annulus]=sections;
+    assert.equal(disk.world[0][1](t),annulus.world[0][1](t));
+    assert(Math.abs(disk.attrs.r(t)**2-(annulus.attrs.r**2-annulus.attrs.inner(t)**2))<1e-12);
+  }
+  const still=readDiagram('{"construction":"cavalieri","height":0.6}');
+  assert.equal(still.parameter,null);assert.equal(still.elements.find(el=>el.fill==="accent").attrs.r,.8);
+});
+
+test("formula plots use data axes, natural logs and exponentials for static and changing curves",()=>{
+  const plot={type:"plot",origin:[40,120],scale:[40,80],domain:[0,2],expr:"1-exp(-x)"};
+  const read=expr=>readDiagram(JSON.stringify({viewBox:[0,0,240,140],elements:[{...plot,expr}]}));
+  const curve=read(plot.expr).elements[0];assert.equal(typeof curve.attrs.d,"string");
+  assert(curve.attrs.d.startsWith("M40 120L"));assert(curve.attrs.d.endsWith("120 "+(120-80*(1-Math.exp(-2)))));
+  const dynamic=read("ln(1+x)+t").elements[0];
+  assert(positioned(dynamic,.5).attrs.d.startsWith("M40 80L"));assert.equal(read("unknown(x)"),null);
+  assert.equal(readDiagram(JSON.stringify({viewBox:[0,0,100,100],elements:[{...plot,domain:[2,0]}]})),null);
 });
 
 test("a missing or incompatible requested diagram is repaired in place and valid diagrams are retained",()=>{
