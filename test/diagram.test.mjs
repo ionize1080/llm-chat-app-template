@@ -105,6 +105,21 @@ test("a missing or incompatible requested diagram is repaired in place and valid
   assert.equal(diagramRepair(old,"请给一张动态图").apply(fence),null);
 });
 
+test("a promised scan is repaired in its own figure when only the readout changes",()=>{
+  const label = {type:"label",x:50,y:70,text:"Step ",value:"1+9*t",digits:0};
+  const fixed = {type:"line",x1:10,x2:10,y1:5,y2:60};
+  const moving = {...fixed,x1:"10+80*t",x2:"10+80*t"};
+  const fence = (geometry,caption) => "~~~veaix-diagram\n"+JSON.stringify({
+    viewBox:[0,0,100,80],title:"预算",caption,parameter:{min:0,max:1,value:0},elements:[geometry,label]
+  })+"\n~~~";
+  const caption="扫描线扫过每一步。", valid=fence(moving,caption), stalled=fence(fixed,caption);
+  const answer=valid+"\n\n下一幅图。\n\n"+stalled;
+  const repair=diagramRepair(answer,"解释这个过程");
+  assert(repair);assert.equal(repair.apply(stalled),null);
+  assert.equal(repair.apply(valid),valid+"\n\n下一幅图。\n\n"+valid);
+  assert.equal(diagramRepair(fence(fixed,"观察数值的变化。"),"解释这个过程"),null);
+});
+
 test("shared heights and radii give equal disk and annulus areas through the full slider range",()=>{
   const data = {viewBox:[0,0,420,190],parameter:{min:0,max:1,value:0.4,label:"z/R"},
     vars:{R:72,base:145,cy:"base-R*t",disk:"R*sqrt(1-t^2)",hole:"R*t"},

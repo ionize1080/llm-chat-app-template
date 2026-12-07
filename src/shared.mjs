@@ -45,6 +45,10 @@ export const MODELS = [
 ];
 export const REFUSAL =
   "抱歉，我无法就该话题提供帮助。我们可以讨论编程实践、通用文学鉴赏或旅行计划等话题。";
+export function promptTitle(text) {
+  return text.split("\n\n<uploaded_document",1)[0].slice(0,80).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 export function extractText(x) {
   const value = (
     x?.choices?.[0]?.message?.content ??

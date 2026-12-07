@@ -1052,6 +1052,38 @@ test("settings select uses the themed picker, supports the keyboard, and saves i
   assert.equal(await font.inputValue(),"system");
   await page.reload();await account(page);assert.equal(await font.inputValue(),"system");
 });
+test("dragging the sidebar reveals longer saved titles and shares space with the canvas",async()=>{
+  const prompt="请把不同几何构造放在同一份详细报告中，逐一解释每个步骤采用的定理，再说明这些定理如何得到最终结论。";
+  const title=prompt.slice(0,36), id=randomUUID();
+  const record={title,model:base.id,mode:"chat",messages:[{role:"user",display:prompt,content:prompt+"\n\n<uploaded_document>文件内容</uploaded_document>"},
+    {role:"assistant",content:"~~~veaix-md\n# 几何报告\n构造步骤。\n~~~"}]};
+  await db.prepare("INSERT INTO conversations VALUES(?,?,?,?)").bind(id,title,JSON.stringify(record),Date.now()).run();
+  await visit(page);await login(page);
+  const item=page.locator(".history-title"), side=page.locator("#sidebar"), handle=side.getByRole("separator");
+  await item.waitFor();assert.equal(await item.textContent(),prompt);
+  assert(await item.evaluate(el=>el.scrollWidth>el.clientWidth));
+  const start=(await side.boundingBox()).width, bar=await handle.boundingBox(), x=bar.x+bar.width/2;
+  await page.mouse.move(x,100);await page.mouse.down();await page.mouse.move(x+240,100,{steps:6});await page.mouse.up();
+  const widened=start+240;
+  assert.equal((await side.boundingBox()).width,widened);
+  assert(await item.evaluate(el=>el.scrollHeight<=el.clientHeight+1 && el.scrollWidth<=el.clientWidth+1));
+  await page.reload();await item.waitFor();
+  assert.equal((await side.boundingBox()).width,widened);
+  await item.click();await page.locator(".artifact-card").getByRole("button",{name:"预览"}).click();
+  await page.setViewportSize({width:980,height:810});
+  await page.waitForFunction(()=>document.querySelector("#sidebar").offsetWidth===260);
+  const canvas=page.locator("#canvas-panel");
+  assert.equal((await canvas.boundingBox()).width,350);
+  assert.equal((await page.locator("main").boundingBox()).width,370);
+  await canvas.locator(".canvas-close").click();
+  assert.equal((await side.boundingBox()).width,widened);
+  await handle.press("Home");await handle.press("Shift+ArrowRight");assert.equal((await side.boundingBox()).width,248);
+  await handle.press("ArrowLeft");assert.equal((await side.boundingBox()).width,232);
+  await handle.dblclick();assert.equal((await side.boundingBox()).width,226);
+  await page.setViewportSize({width:390,height:800});assert(!await handle.isVisible());
+  await page.locator("#menu").click();assert.equal(await side.evaluate(el=>el.offsetWidth),280);
+});
+
 test("canvas splitter supports drag, keyboard, bounds, saved width and the mobile overlay",async()=>{
   await visit(page);await login(page);
   await page.route("**/api/chat",r=>r.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify({response:"~~~veaix-md\n# 尺寸实验\n测试内容\n~~~"})+"\n\ndata: [DONE]\n\n"}));

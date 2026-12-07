@@ -4,6 +4,7 @@ import {
   retiredModels,
   REFUSAL,
   extractText,
+  promptTitle,
   cleanAnswer,
   glmFlashOutput,
   isCN,
@@ -28,7 +29,7 @@ import { sourceCards, readCurrentSource } from "./research.mjs";
 import { activeResearch } from "./research-config.mjs";
 import { jobError,createJob,getJob,jobMessage,controlJob,hydrateJobs,jobMinutes,setJobMinutes,maintainResearch,removeResearchInstances } from "./research-jobs.mjs";
 import { runProvider, workersStream, sseEvents } from "./providers.mjs";
-import { historyRecord, saveRecord } from "./history.mjs";
+import { expandedHistoryTitle, historyRecord, saveRecord } from "./history.mjs";
 import { verifyChallenge, guestPass, guestExpiry } from "./turnstile.mjs";
 import { EMAIL, readRecentModels, rememberModel } from "./account-models.mjs";
 const json = (data, status = 200, headers = {}) =>
@@ -352,7 +353,7 @@ async function startResearch(request,env,b,legacy=false){
   if(!body){
     const messages=validMessages(b.messages);
     const prior=await env.DB.prepare("SELECT data,updated FROM conversations WHERE id=?").bind(conversation).first();
-    if(prior){body=JSON.parse(prior.data);body.messages.push(messages.at(-1));}else body={messages,title:messages[0].content.slice(0,36)};
+    if(prior){body=JSON.parse(prior.data);body.messages.push(messages.at(-1));}else body={messages,title:promptTitle(messages[0].content)};
     revision=prior?.updated??null;
   }
   const record=historyRecord({...body,model:b.model,mode:"chat"});
@@ -709,9 +710,15 @@ export default {
         if (!user) return json({ error: "请先登录。" }, 401);
         if (path === "/api/history" && request.method === "GET") {
           const rows = await env.DB.prepare(
-            "SELECT c.id,c.title,c.updated,(SELECT j.status FROM research_jobs j WHERE j.conversation_id=c.id AND j.owner=? ORDER BY CASE WHEN j.status IN ('queued','running','awaiting_approval') THEN 0 WHEN j.status='completed' THEN 2 ELSE 1 END,j.updated DESC LIMIT 1) AS researchStatus FROM conversations c ORDER BY c.updated DESC LIMIT 100",
+            `SELECT c.id,c.title,c.updated,
+              CASE WHEN length(c.title) BETWEEN 18 AND 36 THEN
+                substr(coalesce(c.data ->> '$.messages[0].display',c.data ->> '$.messages[0].content'),1,100)
+              END AS promptPrefix,
+              (SELECT j.status FROM research_jobs j WHERE j.conversation_id=c.id AND j.owner=?
+               ORDER BY CASE WHEN j.status IN ('queued','running','awaiting_approval') THEN 0 WHEN j.status='completed' THEN 2 ELSE 1 END,j.updated DESC LIMIT 1) AS researchStatus
+             FROM conversations c ORDER BY c.updated DESC LIMIT 100`,
           ).bind(EMAIL).all();
-          return json(rows.results);
+          return json(rows.results.map(({promptPrefix,...row}) => ({...row,title:expandedHistoryTitle(row.title,promptPrefix)})));
         }
         const id = path.split("/")[3];
         if (!/^[a-f0-9-]{36}$/.test(id || ""))

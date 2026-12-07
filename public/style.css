@@ -28,6 +28,7 @@ kbd {font:11px/1.3 "Segoe UI",sans-serif;color:inherit;white-space:nowrap}
 .skip-link {position:fixed;top:-80px;left:20px;padding:12px 18px;background:var(--panel);z-index:200;border-radius:8px}
 .skip-link:focus {top:12px}
 aside {width:248px;flex:none;background:var(--side);display:flex;flex-direction:column;padding:24px 16px 14px;border-right:1px solid var(--line)}
+#sidebar {--sidebar-default-width:248px;container:sidebar / inline-size}
 .brand {display:flex;align-items:center;gap:11px;text-decoration:none;padding:0 9px 13px}
 .brand-mark {width:48px;height:48px;flex:none;object-fit:contain}
 .brand-wordmark {width:108px;height:29px}
@@ -450,11 +451,16 @@ body[data-reading-font=reading] .message.assistant .body :is(p,li,blockquote,h1,
 @media (max-height:650px){#sidebar{padding-top:10px;padding-bottom:5px}.brand{padding-bottom:5px}.brand-mark{width:32px;height:32px}.history-heading{padding-top:5px}.sidebar-bottom{margin-top:2px}}
 @media(max-width:500px){.canvas-toolbar{padding:8px;gap:4px}.canvas-toolbar .text-btn{padding-inline:4px}.canvas-toolbar h2{font-size:14px}.canvas-expand{display:none}}
 @media(max-width:1150px) and (min-width:980px) {
-  .canvas-open #sidebar{width:184px;padding-inline:11px}
-  .canvas-open .brand{gap:7px;padding-inline:4px}.canvas-open .brand-wordmark{width:93px}
-  .canvas-open .new-chat{white-space:nowrap}.canvas-open .new-chat kbd{display:none}
-  .canvas-open .workspace-nav{grid-template-columns:1fr}.canvas-open .nav{min-height:33px;padding-block:3px;white-space:nowrap}
+  .canvas-open #sidebar{--sidebar-default-width:184px;padding-inline:11px}
   .canvas-open .composer-area{padding-inline:12px}
+}
+@container sidebar (max-width:180px) {
+  .brand{gap:7px;padding-inline:4px}.brand-wordmark{width:93px}
+  .new-chat{white-space:nowrap}.new-chat kbd{display:none}
+  .workspace-nav{grid-template-columns:1fr}.workspace-nav .nav{min-height:33px;padding-block:3px}
+}
+@container sidebar (min-width:320px) {
+  .history-title {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;line-height:1.45}
 }
 @media(max-width:979px) {#canvas-panel{position:fixed;inset:0 0 0 auto;z-index:55;width:min(100%,680px);box-shadow:var(--elevation)}}
 @media(max-width:520px) {.connection-pair{grid-template-columns:minmax(0,1fr)}}
@@ -608,14 +614,19 @@ body[data-reading-font=reading] .diagram-label {font-family:Georgia,"Noto Serif 
 
 body:not(.dark) .inline-frame{color-scheme:light}body.dark .inline-frame{color-scheme:dark}
 
-.canvas-resizer{display:none}
+.pane-resizer{display:none;position:absolute;z-index:4;inset-block:0;width:12px;cursor:col-resize;touch-action:none;outline-offset:-3px}
+.pane-resizer::after{content:"";position:absolute;inset:0 5px;background:transparent}
+.pane-resizer:is(:hover,:focus-visible,.dragging)::after{background:var(--focus)}
+.resizing-panes,.resizing-panes *{cursor:col-resize!important;user-select:none!important}
+.resizing-panes iframe{pointer-events:none}
+@media(min-width:761px) and (max-width:1050px){#sidebar{--sidebar-default-width:226px}}
+@media(min-width:761px){
+  #sidebar{position:relative;z-index:1;width:var(--sidebar-width,var(--sidebar-default-width))}
+  .sidebar-resizer{display:block;inset-inline-end:-6px}
+}
 @media(min-width:980px){
   #canvas-panel:not(.expanded){position:relative;width:var(--canvas-width,clamp(350px,38vw,850px));flex:none}
-  #canvas-panel:not(.expanded)>.canvas-resizer{display:block;position:absolute;z-index:4;inset-block:0;inset-inline-start:-6px;width:12px;cursor:col-resize;touch-action:none;outline-offset:-3px}
-  .canvas-resizer::after{content:"";position:absolute;inset:0 5px;background:transparent}
-  .canvas-resizer:is(:hover,:focus-visible)::after,.resizing-canvas .canvas-resizer::after{background:var(--focus)}
-  .resizing-canvas,.resizing-canvas *{cursor:col-resize!important;user-select:none!important}
-  .resizing-canvas iframe{pointer-events:none}
+  #canvas-panel:not(.expanded)>.canvas-resizer{display:block;inset-inline-start:-6px}
 }
 
 #input{display:block;min-height:calc(3em + 7px);max-height:min(168px,26dvh);padding:3px 5px 4px;line-height:1.5;overflow-y:auto;scrollbar-width:thin}

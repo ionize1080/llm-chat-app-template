@@ -12,7 +12,7 @@ import { challenge } from "./challenge-ui.mjs";
 import { initModelHub } from "./model-ui.mjs";
 import DOMPurify from "dompurify";
 import { mathConversation, parseMathMarkdown, renderMathHTML } from "./math-markdown.mjs";
-import { MODELS, retiredModels, cleanAnswer } from "./shared.mjs";
+import { MODELS, retiredModels, cleanAnswer, promptTitle } from "./shared.mjs";
 import { initResearchClient } from "./research-client.mjs";
 import { activeResearch, researchId, resumableResearch } from "./research-config.mjs";
 import { researchView } from "./research-view.mjs";
@@ -699,7 +699,7 @@ async function refreshHistory() {
 async function save(model, turns = messages) {
   if (!user || !messages.length) return;
   const conversation=id, epoch=authEpoch;
-  const record = {title:promptText(turns[0]).slice(0,36), messages:turns, mode, model};
+  const record = {title:promptTitle(promptText(turns[0])), messages:turns, mode, model};
   const snapshot = JSON.stringify(record);
   async function persist() {
     if (epoch!==authEpoch || !user) return;
@@ -778,7 +778,7 @@ async function launchResearch(response,selected,priorSubmission) {
     const body={jobId,model:selected.id,format:response.format,composeOnly:response.composeOnly===true,effort:$("#effort").value,searchEngine:$("#search-engine").value};
     const sendJob=async()=>{
       body.conversationId=target;body.revision=revisions.get(target)??null;
-      body.record={title:promptText(messages[0]).slice(0,36),model:selected.id,mode:"chat",messages:messages.slice(0,-1).map(target===id?historyMessage:copyForFork)};
+      body.record={title:promptTitle(promptText(messages[0])),model:selected.id,mode:"chat",messages:messages.slice(0,-1).map(target===id?historyMessage:copyForFork)};
       response.submission={jobId,conversationId:target};
       const serialized=JSON.stringify(body);
       return (await api("/api/research",{method:"POST",body:serialized,keepalive:new Blob([serialized]).size<60000,signal:AbortSignal.timeout(45000)})).json();

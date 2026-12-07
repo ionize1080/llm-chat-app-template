@@ -25,6 +25,7 @@
     <div class="sidebar-bottom">
       <button id="account" class="account" title="账户与设置" aria-haspopup="dialog"><span class="avatar"></span><span id="account-label">账户与设置</span><span data-icon="sliders"></span></button>
     </div>
+    <div class="pane-resizer sidebar-resizer" role="separator" tabindex="0" aria-label="调整侧边栏宽度" aria-orientation="vertical" aria-controls="sidebar" title="拖动调整侧边栏宽度，双击恢复默认"></div>
   </aside>
   <main>
     <header><div class="header-left"><button id="menu" class="icon-btn mobile" aria-label="打开侧边栏"></button><span id="workspace-label">自由对话</span></div><div class="header-actions"><span class="workspace-status"><span class="status-dot"></span><span id="session-status">临时对话</span></span><button id="export" class="text-btn" title="导出当前对话"></button><button id="theme" class="icon-btn" aria-label="切换深浅主题" title="切换深浅主题"></button></div></header>
@@ -61,7 +62,7 @@
     </div>
   </main>
   <section id="canvas-panel" aria-labelledby="canvas-title" hidden>
-    <div class="canvas-resizer" role="separator" tabindex="0" aria-label="调整画布宽度" aria-orientation="vertical" aria-controls="canvas-panel" title="拖动调整画布宽度，双击恢复默认"></div>
+    <div class="pane-resizer canvas-resizer" role="separator" tabindex="0" aria-label="调整画布宽度" aria-orientation="vertical" aria-controls="canvas-panel" title="拖动调整画布宽度，双击恢复默认"></div>
     <div class="canvas-toolbar"><div><small>预览</small><h2 id="canvas-title">画布</h2></div>
       <button type="button" class="canvas-copy text-btn" hidden><span data-icon="copy"></span>复制代码</button>
       <button type="button" class="canvas-save text-btn"><span data-icon="download"></span>下载</button>

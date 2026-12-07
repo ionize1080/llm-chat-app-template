@@ -1,6 +1,6 @@
 import { publicError } from "./public-error.mjs";
 import { publicURL, sourceDates } from "./search.mjs";
-import { MODELS, retiredModels } from "./shared.mjs";
+import { MODELS, retiredModels, promptTitle } from "./shared.mjs";
 import { savedResearchState } from "./research-state.mjs";
 import { researchId } from "./research-config.mjs";
 import { formats } from "./file-format.mjs";
@@ -9,6 +9,10 @@ import { parseRemoteModel } from "./catalog.mjs";
 const uploaded = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const generated = /^\/api\/media\/[a-f0-9-]{36}$/;
 const short = (value,max) => typeof value === "string" ? value.slice(0,max) : "";
+// Older clients used the first 36 UTF-16 units of the displayed prompt.
+export function expandedHistoryTitle(title, prompt) {
+  return title.length === 36 && typeof prompt === "string" && prompt.startsWith(title) ? promptTitle(prompt) : title;
+}
 export function historyRecord(body) {
   if (!Array.isArray(body?.messages) || body.messages.length > 200) throw publicError("历史记录格式错误");
   const messages = body.messages.map(m => {
@@ -42,7 +46,8 @@ export function historyRecord(body) {
     return message;
   });
   const model = short(body.model,300);
-  return {title:short(body.title,80) || "新对话", messages, mode:body.mode==="image"?"image":"chat",
+  const title = expandedHistoryTitle(short(body.title,80), messages[0]?.display ?? messages[0]?.content);
+  return {title:title || "新对话", messages, mode:body.mode==="image"?"image":"chat",
     model:MODELS.some(m=>m.id===model) || retiredModels.has(model) || parseRemoteModel(model) || /^custom:[a-f0-9-]{36}:/.test(model) ? model : MODELS[0].id};
 }
 
